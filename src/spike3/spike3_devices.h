@@ -24,6 +24,7 @@
 #pragma once
 
 #include "spike3_drm.h"
+#include "spike3_hle_gl.h"
 #include "spike3_linux.h"
 
 #include <array>
@@ -51,9 +52,10 @@ public:
 		std::function<std::vector<std::string> ()> list_game_files;
 		std::vector<board> boards;
 		uint32_t display_width = 1920, display_height = 1080;
+		spike3_gl::display_config display;   // the LCD: ANGLE's directory and where the frames go
 	};
 
-	explicit spike3_machine(spike3_memory &mem) : m_mem(mem), m_drm(mem) {}
+	explicit spike3_machine(spike3_memory &mem) : m_mem(mem), m_drm(mem), m_gl(m_drm) {}
 
 	void start(const config &cfg);
 	// The libraries the host stands in for, and what the program needs beside its files
@@ -70,6 +72,7 @@ public:
 	uint64_t memory(const std::string &path, uint64_t offset, uint64_t len) override;
 
 	spike3_drm &display() { return m_drm; }
+	spike3_gl &graphics() { return m_gl; }
 	std::string summary() const;
 
 	// The netbridge image's CRC-32 as the bridge reports it: its .text, .rodata and .binary_info
@@ -79,6 +82,7 @@ public:
 private:
 	spike3_memory &m_mem;
 	spike3_drm m_drm;
+	spike3_gl m_gl;
 	config m_cfg;
 
 	// ---- the netbridge

@@ -11,7 +11,9 @@
 
 namespace {
 constexpr int64_t E_NOENT = 2, E_NOMEM = 12, E_FAULT = 14, E_INVAL = 22, E_NOTTY = 25;
-constexpr uint32_t CRTC = 50, ENCODER = 40, CONNECTOR = 33; // object ids
+// object ids: one CRTC, and the CM4's two HDMI outputs (HDMI 1 is the backbox's primary display, which the game
+// reaches as its display number 1), each an encoder and a connector, both connected
+constexpr uint32_t CRTC = 50, ENCODER = 40, CONNECTOR = 33, OUTPUTS = 2;
 constexpr unsigned OFFSET_SHIFT = 28;                       // MAP_DUMB's offset: the handle up there
 
 void put16(uint8_t *p, uint32_t v) { const uint16_t x = uint16_t(v); std::memcpy(p, &x, 2); }
@@ -34,6 +36,61 @@ void spike3_drm::start(uint32_t width, uint32_t height, uint32_t hz)
 	m_shown = 0;
 	m_copy.clear();
 	m_copy_of = buffer();
+	m_flips.clear();
+}
+
+spike3_drm::dumb spike3_drm::create_dumb(uint32_t width, uint32_t height, uint32_t bpp)
+{
+	dumb out;
+	buffer b;
+	b.width = width; b.height = height; b.bpp = bpp;
+	if (!b.width || !b.height || b.width > 7680 || b.height > 7680 || (b.bpp != 16 && b.bpp != 32)) return out;
+	b.pitch = (b.width * b.bpp / 8 + 63) & ~63u;
+	b.size = (uint64_t(b.pitch) * b.height + spike3_memory::PAGE_SIZE - 1) & ~(spike3_memory::PAGE_SIZE - 1);
+	b.addr = m_mem.map(0, b.size, spike3_memory::PROT_READ | spike3_memory::PROT_WRITE);
+	if (!b.addr) return out;
+	const uint32_t handle = m_next_handle++;
+	m_buffers[handle] = b;
+	out.handle = handle; out.pitch = b.pitch; out.addr = b.addr; out.size = b.size;
+	return out;
+}
+
+void spike3_drm::destroy_dumb(uint32_t handle)
+{
+	auto it = m_buffers.find(handle);
+	if (it == m_buffers.end()) return;
+	m_mem.unmap(it->second.addr, it->second.size);
+	m_buffers.erase(it);
+}
+
+uint32_t spike3_drm::handle_of_framebuffer(uint32_t fb) const
+{
+	const auto it = m_framebuffers.find(fb);
+	return it == m_framebuffers.end() ? 0 : it->second;
+}
+
+bool spike3_drm::readable(uint64_t now_ns) const
+{
+	return !m_flips.empty() && m_flips.front().due_ns <= now_ns;
+}
+
+// A page flip's completion: struct drm_event_vblank { u32 type, length; u64 user_data; u32 tv_sec, tv_usec,
+// sequence, crtc_id }, DRM_EVENT_FLIP_COMPLETE (2), stamped with the time of the vertical blank
+int64_t spike3_drm::read(uint8_t *dst, uint64_t len, uint64_t now_ns)
+{
+	uint64_t n = 0;
+	while (!m_flips.empty() && m_flips.front().due_ns <= now_ns && n + 32 <= len) {
+		const flip f = m_flips.front();
+		m_flips.pop_front();
+		uint8_t e[32] = {};
+		put32(e, 2); put32(e + 4, 32);
+		std::memcpy(e + 8, &f.user_data, 8);
+		put32(e + 16, uint32_t(f.due_ns / 1000000000ull)); put32(e + 20, uint32_t(f.due_ns % 1000000000ull / 1000));
+		put32(e + 24, uint32_t(f.due_ns / (1000000000ull / m_hz))); put32(e + 28, f.crtc);
+		std::memcpy(dst + n, e, 32);
+		n += 32;
+	}
+	return int64_t(n);
 }
 
 // struct drm_mode_modeinfo, with blanking intervals a panel of the size could have
@@ -51,16 +108,16 @@ void spike3_drm::mode(uint8_t out[68]) const
 
 int64_t spike3_drm::ioctl(uint32_t req, uint64_t arg, uint64_t now_ns, std::string &note)
 {
-	(void)now_ns;
 	if (((req >> 8) & 0xff) != 0x64) return -E_NOTTY; // 'd'
 	const uint32_t size = (req >> 16) & 0x3fff;
 	uint8_t s[128] = {};
 	if (size > sizeof(s) || (size && !m_mem.read(arg, s, size))) return -E_FAULT;
 	auto done = [&]() { return m_mem.write(arg, s, size) ? int64_t(0) : -E_FAULT; };
-	// an object list the caller gives room for: filled when it holds them all
-	auto ids = [&](size_t pointer, size_t count, uint32_t id) {
-		if (get64(s + pointer) && get32(s + count) >= 1) m_mem.put<uint32_t>(get64(s + pointer), id);
-		put32(s + count, 1);
+	// an object list the caller gives room for: filled when it holds them all (n ids from `first`)
+	auto ids = [&](size_t pointer, size_t count, uint32_t first, uint32_t n = 1) {
+		if (get64(s + pointer) && get32(s + count) >= n)
+			for (uint32_t i = 0; i < n; i++) m_mem.put<uint32_t>(get64(s + pointer) + 4ull * i, first + i);
+		put32(s + count, n);
 	};
 	switch (req & 0xff) {
 	case 0x0c: { // GET_CAP { u64 capability, value }: dumb buffers, and nothing more
@@ -70,7 +127,7 @@ int64_t spike3_drm::ioctl(uint32_t req, uint64_t arg, uint64_t now_ns, std::stri
 	}
 	case 0xa0: // GETRESOURCES: four id lists, their counts, the size limits
 		put32(s + 32, 0);
-		ids(8, 36, CRTC); ids(16, 40, CONNECTOR); ids(24, 44, ENCODER);
+		ids(8, 36, CRTC); ids(16, 40, CONNECTOR, OUTPUTS); ids(24, 44, ENCODER, OUTPUTS);
 		put32(s + 48, 0); put32(s + 52, 7680); put32(s + 56, 0); put32(s + 60, 7680);
 		return done();
 	case 0xa1: // GETCRTC { u64 connectors; u32 count, crtc, fb, x, y, gamma, mode_valid; modeinfo }
@@ -83,22 +140,44 @@ int64_t spike3_drm::ioctl(uint32_t req, uint64_t arg, uint64_t now_ns, std::stri
 		const uint32_t fb = get32(s + 16);
 		if (fb && !m_framebuffers.count(fb)) return -E_NOENT;
 		m_on_screen = fb;
-		if (fb) { m_shown++; copy_shown(); }
+		if (fb) { m_shown++; copy_shown(); if (m_on_show) m_on_show(CRTC, fb, false, now_ns); }
 		return done();
 	}
+	case 0xb0: { // PAGE_FLIP { u32 crtc_id, fb_id, flags, reserved; u64 user_data }: the framebuffer is shown now, and
+		// with DRM_MODE_PAGE_FLIP_EVENT (1) its completion comes at the next vertical blank, after the last owed
+		if (get32(s) != CRTC) return -E_NOENT;
+		const uint32_t fb = get32(s + 4), flags = get32(s + 8);
+		if (!m_framebuffers.count(fb)) return -E_NOENT;
+		if (flags & 1) {
+			const uint64_t vblank = 1000000000ull / m_hz;
+			const uint64_t after = m_flips.empty() ? now_ns : std::max(now_ns, m_flips.back().due_ns);
+			flip f;
+			f.due_ns = (after / vblank + 1) * vblank;
+			f.user_data = get64(s + 16);
+			f.crtc = CRTC;
+			m_flips.push_back(f);
+		}
+		m_on_screen = fb;
+		m_shown++;
+		copy_shown();
+		if (m_on_show) m_on_show(CRTC, fb, true, now_ns);
+		return 0;
+	}
 	case 0xa6: // GETENCODER { u32 encoder, type, crtc, possible_crtcs, possible_clones }
-		if (get32(s) != ENCODER) return -E_NOENT;
+		if (get32(s) < ENCODER || get32(s) >= ENCODER + OUTPUTS) return -E_NOENT;
 		put32(s + 4, 2); put32(s + 8, CRTC); put32(s + 12, 1); put32(s + 16, 0); // TMDS
 		return done();
-	case 0xa7: { // GETCONNECTOR { u64 encoders, modes, props, values; u32 modes, props, encoders, encoder, ... }
-		if (get32(s + 48) != CONNECTOR) return -E_NOENT;
+	case 0xa7: { // GETCONNECTOR { u64 encoders, modes, props, values; u32 modes, props, encoders, encoder, connector, type, type id, ... }
+		const uint32_t index = get32(s + 48) - CONNECTOR;
+		if (index >= OUTPUTS) return -E_NOENT;
 		if (get64(s + 8) && get32(s + 32) >= 1) { uint8_t m[68]; mode(m); if (!m_mem.write(get64(s + 8), m, sizeof(m))) return -E_FAULT; }
 		put32(s + 32, 1);
 		put32(s + 36, 0);
-		ids(0, 40, ENCODER);
-		put32(s + 44, ENCODER);
-		put32(s + 52, 11); put32(s + 56, 1); put32(s + 60, 1);    // HDMI-A-1, connected
-		put32(s + 64, 480); put32(s + 68, 111); put32(s + 72, 1); // mm; the subpixel order unknown
+		if (get64(s) && get32(s + 40) >= 1) m_mem.put<uint32_t>(get64(s), ENCODER + index);
+		put32(s + 40, 1);
+		put32(s + 44, ENCODER + index);
+		put32(s + 52, 11); put32(s + 56, index + 1); put32(s + 60, 1); // HDMI-A-1 and HDMI-A-2, both connected
+		put32(s + 64, 480); put32(s + 68, 111); put32(s + 72, 1);      // mm; the subpixel order unknown
 		return done();
 	}
 	case 0xae: { // ADDFB { u32 fb, width, height, pitch, bpp, depth, handle }
@@ -114,18 +193,13 @@ int64_t spike3_drm::ioctl(uint32_t req, uint64_t arg, uint64_t now_ns, std::stri
 		if (m_on_screen == get32(s)) m_on_screen = 0;
 		return 0;
 	case 0xb2: { // CREATE_DUMB { u32 height, width, bpp, flags, handle, pitch; u64 size }
-		buffer b;
-		b.height = get32(s); b.width = get32(s + 4); b.bpp = get32(s + 8);
-		if (!b.width || !b.height || b.width > 7680 || b.height > 7680 || (b.bpp != 16 && b.bpp != 32)) return -E_INVAL;
-		b.pitch = (b.width * b.bpp / 8 + 63) & ~63u;
-		b.size = (uint64_t(b.pitch) * b.height + spike3_memory::PAGE_SIZE - 1) & ~(spike3_memory::PAGE_SIZE - 1);
-		b.addr = m_mem.map(0, b.size, spike3_memory::PROT_READ | spike3_memory::PROT_WRITE);
-		if (!b.addr) return -E_NOMEM;
-		const uint32_t handle = m_next_handle++;
-		m_buffers[handle] = b;
-		put32(s + 16, handle); put32(s + 20, b.pitch);
-		std::memcpy(s + 24, &b.size, 8);
-		note = "display buffer " + std::to_string(handle) + ": " + std::to_string(b.width) + " x " + std::to_string(b.height) + ", " + std::to_string(b.bpp) + " bits";
+		const uint32_t height = get32(s), width = get32(s + 4), bpp = get32(s + 8);
+		if (!width || !height || width > 7680 || height > 7680 || (bpp != 16 && bpp != 32)) return -E_INVAL;
+		const dumb d = create_dumb(width, height, bpp);
+		if (!d.handle) return -E_NOMEM;
+		put32(s + 16, d.handle); put32(s + 20, d.pitch);
+		std::memcpy(s + 24, &d.size, 8);
+		note = "display buffer " + std::to_string(d.handle) + ": " + std::to_string(width) + " x " + std::to_string(height) + ", " + std::to_string(bpp) + " bits";
 		return done();
 	}
 	case 0xb3: { // MAP_DUMB { u32 handle, pad; u64 offset }

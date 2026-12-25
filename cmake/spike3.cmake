@@ -22,6 +22,15 @@ set(_PINMAME_SPIKE3_SOURCES
    src/spike3/spike3_devices.cpp
    src/spike3/spike3_drm.cpp
    src/spike3/spike3_hle.cpp
+   src/spike3/spike3_hle_gl.cpp
+   src/spike3/spike3_hle_gl_egl.cpp
+   src/spike3/spike3_hle_gl_gbm.cpp
+   src/spike3/spike3_hle_gl_gles.cpp
+   src/spike3/spike3_hle_gl_draw.cpp
+   src/spike3/spike3_hle_gl_host.cpp
+   src/spike3/spike3_hle_gl_image.cpp
+   src/spike3/spike3_hle_gl_objects.cpp
+   src/spike3/spike3_hle_gl_query.cpp
    src/spike3/spike3_linux.cpp
    src/spike3/spike3_memory.cpp
    src/spike3/spike3_netbridge.cpp
