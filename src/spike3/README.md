@@ -274,7 +274,8 @@ Kiki has this exact version (`AC_DC_REMASTERED/0.87.0`), so its profile gives th
   ("a fresh `CREDITS 1/4` ... a quarter credit ... not zero-credit qualification", a game deducts 1.00).
   With **four coins** (Left Coin `1:16` at 22, 23, 24, 25 s, 800 ms each) and a Start (`1:11` at 28 s) after
   the Save & Exit: `mode_flags` goes `0x0110` -> `0x0010` -> **`0x0000`** (active gameplay) just after the
-  Start; the outputs decode shows **Trough (8-DR-1, manual 1) fired 13 times at level 64**, Left and Right
+  Start; the outputs decode shows **Trough (8-DR-1, manual 1) fired 13-14 times at level 64** (the second run
+  with the Captive opto also rest closed: 14), Left and Right
   Flipper (8-DR-5, 8-DR-0) rules armed, Left and Right Slingshot rules armed; the LCD frames from the game
   clock's 38 s show the in-game display: "BALL 1", the "BACK IN BLACK" mode start over the insert/radio
   playfield, "PLAYER 1 00", CREDITS 0. **The trough kept firing** because the ball never leaves trough switch
@@ -320,11 +321,13 @@ Kiki has this exact version (`AC_DC_REMASTERED/0.87.0`), so its profile gives th
   then cleared), Shaker Motor (1-DR-0) among them; the lamp writes (0x80-0xcf) are counted by slot, not yet
   decoded to lamp numbers (SetLEDMultiple2's selection grammar is not implemented).
 - **The rest states come from those tables** (`spike3boot --rest`): `spike3_machine::apply_rest_states()` closes
-  the switches whose names are the trough's ball positions ("Trough " and not "Trough Jam") or a flipper's
-  end-of-stroke ("... EOS"). On AC/DC 0.87.0 that is 10 switches: Left/Right Flipper EOS (8-SW-16/31), Trough
-  6..1 (8-SW-32..37), Low PF Left/Right Flipper EOS (8-SW-15/14), all from the found inventory (the same node 8
-  inputs 32-37 that were scripted by hand before: measured with `--rest` the 24 s run carries on through the
-  boot screen, the attract video and slides at 18-24 s, the black Guided Setup page from 25 s, as before).
+  the switches that rest closed by Kiki's `spike3_input.c` rule (`spike3_switch_closed_at_rest`): every flipper
+  end-of-stroke ("EOS"), a "Captive" opto that is not a "Captive Target", and the trough's numbered ball
+  positions ("Trough" with a digit, not "Trough Jam"). On AC/DC 0.87.0 that is 11 switches: Left/Right Flipper
+  EOS (8-SW-16/31), Trough 6..1 (8-SW-32..37), Low PF Left/Right Flipper EOS (8-SW-15/14) and Low PF Captive
+  Ball Opto (8-SW-13), all from the found inventory (the same node 8 inputs 32-37 that were scripted by hand
+  before: measured with `--rest` the 24 s run carries on through the boot screen, the attract video and slides
+  at 18-24 s, the black Guided Setup page from 25 s, as before).
   `set_switch_number(manual, closed)` closes a switch by its manual callout (Start Button 93, Left Coin 96,
   Trough 1 20, ...) for the PinMAME half later. The tables' name pointers are relocated by the dynamic linker:
   the inventory reads once the program has started (taken at 0.5 s, before the first switch poll). A run

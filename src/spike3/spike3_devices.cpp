@@ -230,15 +230,26 @@ bool spike3_machine::set_switch_number(uint16_t manual_id, bool closed)
 	return true;
 }
 
+// What rests closed, as Kiki's spike3_input.c does (spike3_switch_closed_at_rest): every flipper
+// end-of-stroke ("EOS"); a "Captive" opto (not a captive *target*); the trough's numbered ball positions
+// ("Trough" with a digit, not "Trough Jam")
 int spike3_machine::apply_rest_states()
 {
+	auto lower = [](std::string s) {
+		for (char &c : s) c = char(std::tolower(uint8_t(c)));
+		return s;
+	};
 	int n = 0;
 	std::string names;
 	for (const spike3_device_row &d : m_inventory.switches) {
 		if (d.node < 0 || d.node > 15) continue;
-		const bool trough = d.name.rfind("Trough ", 0) == 0 && d.name.find("Jam") == std::string::npos;
-		const bool eos = d.name.find("EOS") != std::string::npos;
-		if (!trough && !eos) continue;
+		const std::string name = lower(d.name);
+		const bool eos = name.find("eos") != std::string::npos;
+		const bool captive = name.find("captive") != std::string::npos && name.find("target") == std::string::npos;
+		bool trough = false;
+		if (name.find("trough") != std::string::npos && name.find("jam") == std::string::npos)
+			for (char c : name) if (c >= '0' && c <= '9') trough = true;
+		if (!eos && !captive && !trough) continue;
 		set_switch(uint8_t(d.node), uint8_t(d.bit), true);
 		names += (names.empty() ? "" : ", ") + d.name;
 		n++;
