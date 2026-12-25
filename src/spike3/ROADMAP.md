@@ -23,7 +23,16 @@ emulated time with no stop, 57 flips a second of emulated time; the live speed i
 
 **Phase 2 started 2026-12-25**: libasound provided by the host (the 18 `snd_pcm_*`, stereo S16 44.1 kHz paced in
 emulated time, the TAS5711 amplifier gain, `--wav`); measured 39.2 s of sound in 40 s of emulated time, but the
-samples are silence during boot/attract. Video, GPIO, the small libraries and popen remain.
+samples are silence during boot/attract (Transformers). Video, GPIO, the small libraries and popen remain.
+
+**Phase 3 started 2026-12-25 (AC/DC Remastered 0.87.0, a Kiki version)**: the title's boards now come from
+`spike3_titles.h` (the Kiki profiles' nodebus slots, checked against the `.hex` files); with AC/DC's own six
+boards the game finishes node classification and runs to attract: boot screen and slides draw, `0x11` switch
+polls flow, `--press 1:16` (Left Coin) gives CREDITS 1/4 and the coin sound plays (real, non-zero WAV), and
+`--press 1:11` (Start) reaches the game's switch table. The cabinet's channel 1 is derived by the game from the
+slot-1 poll snapshot plus CPU-SPI byte 3 (recorded in README). Still open: the LCD goes black from ~26 s because
+the attract clip is HEVC (phase 2 video), and START does not yet start a game (to re-check with video); coils,
+lamps, motors by structure and `--devices` remain.
 
 Not done: phases 2 (rest)-7. **No Spike 3 game plays, and none is in the supported list.**
 

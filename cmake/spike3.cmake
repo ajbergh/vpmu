@@ -36,6 +36,7 @@ set(_PINMAME_SPIKE3_SOURCES
    src/spike3/spike3_memory.cpp
    src/spike3/spike3_netbridge.cpp
    src/spike3/spike3_nodes.cpp
+   src/spike3/spike3_titles.cpp
    src/spike3/spike3_vfs.cpp
 )
 
