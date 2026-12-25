@@ -269,22 +269,26 @@ void spike3_video_libs::start(std::function<void (const std::string &)> log,
 			c.ret(0);
 		} },
 		{ "avcodec_send_packet", [&s](call &c) {
-			// (AVCodecContext *ctx, const AVPacket *pkt): NULL ends the stream
+			// (AVCodecContext *ctx, const AVPacket *pkt): NULL (or an empty packet) ends the stream
 			auto it = s.decoders.find(c.x(0));
 			if (it == s.decoders.end() || !it->second.dec) { c.ret(int64_t(AVERROR_ENOENT)); return; }
 			impl::decoder_state &d = it->second;
-			if (!c.x(1)) {
-				d.draining = true;
-				d.dec->flush();
-				d.dec->receive(d.pending);
+			const uint64_t data = c.x(1) ? s.get<uint64_t>(c, c.x(1), PKT_DATA) : 0;
+			const int32_t size = c.x(1) ? s.get<int32_t>(c, c.x(1), PKT_SIZE) : 0;
+			if (!c.x(1) || !data || size <= 0) {
+				// FFmpeg's drain: a NULL packet or one with no data enters it too (the game sends an
+				// emptied packet at the end of a clip, and waits on receive_frame for AVERROR_EOF)
+				if (!d.draining) {
+					d.draining = true;
+					d.dec->flush();
+					d.dec->receive(d.pending);
+				}
 				c.ret(0);
 				return;
 			}
-			const uint64_t data = s.get<uint64_t>(c, c.x(1), PKT_DATA);
-			const int32_t size = s.get<int32_t>(c, c.x(1), PKT_SIZE);
 			const int64_t pts = s.get<int64_t>(c, c.x(1), PKT_PTS);
-			const uint8_t *bytes = size > 0 ? static_cast<const uint8_t *>(c.mem().host(data, uint64_t(size), false)) : nullptr;
-			if (bytes && size > 0) d.dec->send(bytes, size_t(size), pts);
+			const uint8_t *bytes = static_cast<const uint8_t *>(c.mem().host(data, uint64_t(size), false));
+			if (bytes) d.dec->send(bytes, size_t(size), pts);
 			d.dec->receive(d.pending);
 			c.ret(0);
 		} },

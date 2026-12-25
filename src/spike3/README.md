@@ -144,37 +144,54 @@ the card's at (`/usr/lib`), plus empty ones where the card's copies would otherw
   the coin still gives CREDITS 1/4 at 24.9 s), Transformers 1.00.0 still draws (600 flips by 20 s); no unknown
   system call. **Still open: the libav* libraries (the clips) - see below.**
 
-### Phase 2: the video libraries, started (measured 2026-12-25, Windows x64)
+### Phase 2: the video clips (measured 2026-12-25, Windows x64)
 
-`spike3_hle_av.*`: stand-ins for `libavformat.so.59` (9), `libavcodec.so.59` (10), `libavutil.so.57` (6)
-(symbol versions LIBAVFORMAT_59, LIBAVCODEC_59, LIBAVUTIL_57) and an empty `libavfilter.so.8` (the card's
-imports from the others; only a DT_NEEDED of the game).
+`spike3_hle_av.*` (the stand-ins: libavformat 59's 9, libavcodec 59's 10, libavutil 57's 6, symbol versions
+LIBAVFORMAT_59 / LIBAVCODEC_59 / LIBAVUTIL_57, an empty libavfilter 8) and `spike3_hle_video.*` (the MP4
+demuxer, the decoder found at run time, the published frames).
 
-- **What the game does** (its own strings, `SpiVideoStreamDecoderBase.cpp`): `avformat_alloc_context`,
-  `avformat_open_input(path)` (an empty filename for its preload: "Cannot open input file '%s'"),
-  `avformat_find_stream_info`, `av_find_best_stream`; `av_hwdevice_find_type_by_name("drm")`,
-  `avcodec_find_decoder_by_name("h264_v4l2m2m" - the one literal; FFmpeg's own HEVC decoder was reached for an
-  HEVC clip)`, `avcodec_get_hw_config`, `av_hwdevice_ctx_create`, `avcodec_alloc_context3`,
-  `avcodec_parameters_to_context`, `avcodec_open2`, then a thread reading `av_read_frame` packets
-  (`pkt->pts`), `avcodec_send_packet` and `avcodec_receive_frame`; the frame is expected as a DRM prime
-  buffer (`AV_PIX_FMT_DRM_PRIME`: an `AVDRMFrameDescriptor` with a dma-buf fd), which the game imports with
-  `eglCreateImageKHR(EGL_LINUX_DMA_BUF_EXT)` and `glEGLImageTargetTexture2DOES` on a `GL_TEXTURE_EXTERNAL_OES`
-  texture (we saw that EGL sequence in the trace).
-- **The clips are files**: the first one AC/DC opens is
-  `./assets/lcd/auto_loaded/60ed7e5036b8ce09d35a3e101ea6fc1380b37d97/scene.assets/2.asset/0.asset` (969,183
-  bytes, QuickTime/MP4 with an `hev1` HEVC video track and `mp4a` audio). Of its 93 video clips, 85 are
-  H.264 (`avc1`) and 8 HEVC (`hev1`/`hvc1`).
-- **Why the card's own FFmpeg fails**: there is no V4L2 device: `Failed to find a V4L2 device for H265`,
-  `Failed setup for format drm_prime: hwaccel initialisation returned error.`, then the game's
-  `VP-ERR VideoFrame: invalid DRM frame dropped (format 0, desc ...)` in a stream. With no picture the
-  attract scene's screen stays black from ~26 s of the game's clock.
-- **The probe**: the stand-ins log and refuse for now (`avformat_open_input("./assets/...0.asset")` logged at
-  8.9 s; it returns -ENOENT so the game prints "Cannot open input file" and runs on to attract, 47.6 M syscalls
-  in 14 s, no stop). Next: an MP4 demuxer behind avformat and a decoder behind avcodec. For HEVC on Windows
-  there is no Media Foundation decoder here (`mfh265dec.dll` is absent); VPinballX-10.9.0 on this machine
-  carries `avcodec64-63.dll` (FFmpeg, by dlopen the same way `spike2_h264` uses FFmpeg on Linux/macOS), so
-  the system-decoder idea can cover HEVC too.
-- **Not verified**: any picture from a clip yet (nothing decodes).
+- **What the game does** (`SpiVideoStreamDecoderBase.cpp`): `avformat_open_input(path)` (an empty filename
+  for its preload: "Cannot open input file '%s'"), `av_find_best_stream` (decoder_ret), `avcodec_get_hw_config`,
+  `avcodec_alloc_context3`, `avcodec_parameters_to_context`, `avcodec_open2`; then a thread reading
+  `av_read_frame` packets (`pkt->pts`), `avcodec_send_packet` and `avcodec_receive_frame`. `avformat`'s and
+  `avcodec`'s structures are the card's FFmpeg 5.1 (libavutil 57.28.100, libavcodec 59.37.100, libavformat
+  59.27.100): the offsets in `spike3_hle_av.cpp` came from FFmpeg n5.1's own headers (AVFrame.format at 116,
+  AVDRMFrameDescriptor's nb_layers at 104 / layers at 112, sizeof 528 - and the frame's format is
+  `AV_PIX_FMT_DRM_PRIME` = 179, codec ids H264 27 / HEVC 173, AV_HWDEVICE_TYPE_DRM 8, matching Kiki's
+  `spike3_video_forward_open.h` facts). The game expects each **DRM prime frame**: an `AVDRMFrameDescriptor`
+  (one object, one layer, `DRM_FORMAT_ABGR8888` = bytes r,g,b,a), which it imports with
+  `eglCreateImageKHR(EGL_LINUX_DMA_BUF_EXT, fd ...)` and `glEGLImageTargetTexture2DOES` on a
+  `GL_TEXTURE_EXTERNAL_OES` texture, then draws a full-screen triangle strip with its external sampler.
+- **The stand-in's demuxer** (`spike3_mp4`, from the moov box as qtdemux reads it): the video track's
+  sample table (stts/ctts/elst/stss/stsc/stco/co64/stsz), its `avc1` or `hvc1`/`hev1` sample entry, its
+  avcC/hvcC extradata; `avformat_open_input` gives the game one video stream (AVStream/AvCodecParameters at
+  the FFmpeg 5.1 offsets), `av_read_frame` hands out each sample in a pooled guest buffer, `seek_file` takes
+  the key frame at or before the time. The clip's bytes come from the machine's own files by the path the
+  game gives (`spike3_machine::config::read_guest_file`; in the harness, the title's folder).
+- **The decoder** (`spike3_video_decoder`): FFmpeg's libavcodec found at run time, nothing linked. Windows:
+  `avcodec*.dll` + the sibling `avutil*.dll` in the program's folder (VPX 10.9 standalone's are
+  `avcodec64-63.dll` / `avutil64-61.dll` beside its exe), or in the directory `SPIKE3_FFMPEG` names, loaded
+  with `LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR`; Linux/macOS: `libavcodec.so.58` to `.66` (dlopen), loaded ones or
+  beside the program, then the system's. On this machine: `D:\VPinballX-10.9.0\avcodec64-63.dll` (FFmpeg
+  `0f53820`, libavcodec 63.24.100, decoders h264 and hevc). The software h264/hevc decoders are used (the
+  board's v4l2mem2mem names and its DRM device are answered by the stand-in, `avcodec_get_hw_config` returns
+  one DRM_PRIME config). Each sample is turned into Annex B with the parameter sets in front (so no
+  AVCodecContext field is written: its layout differs between FFmpeg majors) and the decoder's yuv420p/nv12
+  picture is converted to RGBA (BT.601 studio range).
+- **The frames**: each picture is published to `spike3_video_frames` under a sentinel dma-buf number (from
+  0x5000); its descriptor's `objects[0].fd` is that number, and the EGL layer's `eglCreateImageKHR` looks it
+  up there (not a GBM buffer object) and uploads the pixels as a 2D RGBA texture on
+  `glEGLImageTargetTexture2DOES`. `glShaderSource` hands ANGLE `sampler2D` where the game wrote
+  `samplerExternalOES` (its external textures are 2D ones here); the AVFrame's descriptor and AVBufferRef are
+  recycled once `av_frame_free`/`receive_frame` release them.
+- **Measured**: a standalone decode (`vtest`) of the first clip gave 45 of 45 pictures (1920x1080, 30 fps); in
+  the game, AC/DC Remastered 0.87.0's HEVC attract clip (1.5 s, then a second 1360x768 clip) plays with the
+  attract slides over it - the frames at 17-23.5 s of the game's clock show the red smoke behind "PLAYER 1",
+  "REPLAY AT 20,000,000" (mean brightness 26, where without the clip it was 4), and Transformers 1.00.0's
+  attract clip shows its title over the neon grid (its two clips are HEVC: 1920x1080 and 1360x768).
+  **Still seen**: after those clips end (24 s on AC/DC) the LCD is black until the next attract thing: the
+  game opens no further clip and draws none, the same black that was there before video decoded - not yet
+  explained.
 
 ### Phase 2 acceptance: five minutes of emulated time (measured 2026-12-25, Windows x64)
 
@@ -249,10 +266,9 @@ Kiki has this exact version (`AC_DC_REMASTERED/0.87.0`), so its profile gives th
 
 ## Not done (what stops a game here, in order)
 
-2. **Video: the clips** (libavcodec/libavformat/libavutil: the stand-ins exist and refuse; the decoder and
-   the picture delivery to the game's external texture are next). Sound, libgpiod, libglib's threads and main
-   loop, libnl, libcurl and GStreamer's two calls are in (above); popen/system stays refused and the game
-   copes.
+2. **Video**: the clips decode and play (above); the black screen after the attract clip ends (AC/DC, 24 s on)
+   is unexplained; the clip audio is ignored. Sound, libgpiod, libglib's threads and main loop, libnl, libcurl
+   and GStreamer's two calls are in (above); popen/system stays refused and the game copes.
 
 The earlier list (kept for reference):
 
