@@ -4,12 +4,13 @@
 //
 //     spike3boot --root <extracted root, with the title's folder under games/> [--game /games/<name>/game]
 //                [--seconds <s>] [--trace] [--trace-hle] [--hostname <name>]
-//                [--gl <ANGLE directory> [--frames <directory>] [--frame-ms <ms>]]
+//                [--gl <ANGLE directory> [--frames <directory>] [--frame-ms <ms>]] [--wav <file>]
 //
 // Runs the game program for the given emulated time and reports where its threads stand and what it
 // asked of the machine's devices. With --gl the LCD is drawn (ANGLE's libEGL and libGLESv2 from that
 // directory), and --frames saves what it shows as PNG files, one every --frame-ms of emulated time
-// (1000 by default).
+// (1000 by default). --wav saves the sound the card played (stereo S16, 44.1 kHz, the amplifier's gain) as
+// a WAV file.
 
 #include "spike3_cpu.h"
 #include "spike3_devices.h"
@@ -41,11 +42,27 @@ std::vector<uint8_t> read_host_file(const std::string &path)
 	return out;
 }
 
+// A WAV of the card's samples: stereo, 16-bit PCM, 44.1 kHz
+bool write_wav(const std::string &path, const std::vector<int16_t> &samples)
+{
+	FILE *f = std::fopen(path.c_str(), "wb");
+	if (!f) return false;
+	const uint32_t bytes = uint32_t(samples.size() * 2), rate = 44100;
+	auto u32 = [&](uint32_t v) { std::fwrite(&v, 1, 4, f); };
+	auto u16 = [&](uint16_t v) { std::fwrite(&v, 1, 2, f); };
+	std::fwrite("RIFF", 1, 4, f); u32(36 + bytes); std::fwrite("WAVEfmt ", 1, 8, f);
+	u32(16); u16(1); u16(2); u32(rate); u32(rate * 4); u16(4); u16(16);
+	std::fwrite("data", 1, 4, f); u32(bytes);
+	if (bytes) std::fwrite(samples.data(), 1, bytes, f);
+	std::fclose(f);
+	return true;
+}
+
 } // namespace
 
 int main(int argc, char **argv)
 {
-	std::string root, game, hostname = "000000", gl_dir, frames;
+	std::string root, game, hostname = "000000", gl_dir, frames, wav;
 	double seconds = 10, frame_ms = 1000;
 	bool trace = false, trace_hle = false;
 	for (int i = 1; i < argc; i++) {
@@ -58,6 +75,7 @@ int main(int argc, char **argv)
 		else if (a == "--gl") gl_dir = next();
 		else if (a == "--frames") frames = next();
 		else if (a == "--frame-ms") frame_ms = std::atof(next().c_str());
+		else if (a == "--wav") wav = next();
 		else if (a == "--trace") trace = true;
 		else if (a == "--trace-hle") trace_hle = true;
 		else { std::fprintf(stderr, "unknown option %s\n", a.c_str()); return 2; }
@@ -135,9 +153,20 @@ int main(int argc, char **argv)
 	const uint64_t slice = cfg.clock_hz / 100; // 10 ms of emulated time
 	uint64_t total = 0;
 	const uint64_t limit = uint64_t(seconds * double(cfg.clock_hz));
+	std::vector<int16_t> sound;
 	while (os.state() == spike3_linux::status::running && total < limit) {
 		os.run(int64_t(slice));
 		total += slice;
+		if (!wav.empty()) { std::vector<int16_t> s = machine.audio().take(); sound.insert(sound.end(), s.begin(), s.end()); }
+	}
+	if (!wav.empty()) {
+		const bool ok = write_wav(wav, sound);
+		std::vector<int16_t> rest = machine.audio().take(); // what the last slice wrote
+		std::fprintf(stderr, "[spike3] sound: %llu frames written at %u Hz (%.3f s of sound), amplifier %s, %s\n",
+			(unsigned long long)machine.audio().frames_written(), machine.audio().rate(),
+			double(machine.audio().frames_written()) / double(machine.audio().rate()), machine.audio().amplifier_text().c_str(),
+			ok ? ("saved as " + wav).c_str() : "the WAV could not be written");
+		(void)rest;
 	}
 	const double wall = std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count();
 	std::fprintf(stderr, "[spike3] %s after %.1f s of emulated time in %.1f s (%llu system calls)\n",

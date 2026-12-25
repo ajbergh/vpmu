@@ -116,6 +116,8 @@ public:
 	{
 		std::string soname, path;
 		std::vector<std::pair<std::string, handler>> functions;
+		// The symbol version the program asks each function for (ALSA's "ALSA_0.9", ...), where it has one
+		std::map<std::string, std::string> versions;
 	};
 
 	struct config

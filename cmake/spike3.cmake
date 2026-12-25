@@ -22,6 +22,7 @@ set(_PINMAME_SPIKE3_SOURCES
    src/spike3/spike3_devices.cpp
    src/spike3/spike3_drm.cpp
    src/spike3/spike3_hle.cpp
+   src/spike3/spike3_hle_audio.cpp
    src/spike3/spike3_hle_gl.cpp
    src/spike3/spike3_hle_gl_egl.cpp
    src/spike3/spike3_hle_gl_gbm.cpp
