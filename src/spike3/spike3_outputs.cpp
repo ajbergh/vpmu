@@ -279,6 +279,25 @@ void spike3_outputs::frame(const spike3_inventory &inv, uint8_t slot, const uint
 	}
 }
 
+// The node's local reflex (Kiki's nodebus_output.c reflex_primary_active / reflex_secondary_reached):
+// a coil whose rule names this switch as its primary contact, with the switch reaching the rule's
+// closed polarity, fires the rule's pulse; the end-of-stroke contact reaching it releases the hold
+void spike3_outputs::switch_changed(const spike3_inventory &inv, uint8_t slot, uint8_t bit, bool closed, uint64_t now_ns)
+{
+	(void)inv;
+	for (auto &e : m_coils) {
+		coil &c = e.second;
+		if (c.node != int(slot) || !c.rules || c.rule_primary < 0) continue;
+		if (c.rule_primary == int(bit) && closed == c.rule_primary_closed) {
+			c.reflex_fires++;
+			c.level = c.rule_pulse_level;
+			c.duration = c.rule_pulse_ticks;
+		}
+		if (c.rule_secondary >= 0 && c.rule_secondary == int(bit) && closed) c.reflex_releases++;
+		c.last_ns = now_ns;
+	}
+}
+
 std::string spike3_outputs::summary() const
 {
 	if (m_coils.empty() && m_counts.empty()) return "outputs: none";
@@ -305,6 +324,8 @@ std::string spike3_outputs::summary() const
 			}
 		}
 		if (c.cleared) m += " cleared " + std::to_string(c.cleared);
+		if (c.reflex_fires) m += " reflex fires " + std::to_string(c.reflex_fires);
+		if (c.reflex_releases) m += " eos reached " + std::to_string(c.reflex_releases);
 		char head[160];
 		std::snprintf(head, sizeof(head), " %s (%d-DR-%d, manual %u)%s;", c.name.c_str(), c.node, c.bit, unsigned(c.manual_id), m.c_str());
 		s += head;

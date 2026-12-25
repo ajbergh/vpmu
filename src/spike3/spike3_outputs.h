@@ -34,6 +34,9 @@ public:
 	void start(std::function<void (const std::string &)> log);
 	// One inner frame addressed to a board: inner[0] the command, inner[len-1] its checksum
 	void frame(const spike3_inventory &inv, uint8_t slot, const uint8_t *inner, size_t len, uint64_t now_ns);
+	// A switch of a board changed: a coil with a local rule whose primary contact is that switch (and
+	// polarity) fires its pulse on the board, the way the node firmware's reflex does
+	void switch_changed(const spike3_inventory &inv, uint8_t slot, uint8_t bit, bool closed, uint64_t now_ns);
 	// "coils: Trough (8-DR-1) fired 5; rules armed: Left Flipper (8-DR-5); ..." (empty before any)
 	std::string summary() const;
 
@@ -44,6 +47,7 @@ private:
 		int node = -1, bit = 0;
 		std::string name;
 		int fires = 0, stops = 0, rules = 0, cleared = 0, level = 0, duration = 0;
+		int reflex_fires = 0, reflex_releases = 0; // the node's local rule's own fires (primary contact, EOS)
 		// the last CoilConfig's fields (Kiki's nodebus_output.c configure_reflex_driver: the 47/48-byte
 		// form): the local reflex switch, its polarity, the pulse level and length (ticks of a 1 kHz
 		// node), the hold level and the end-of-stroke reference

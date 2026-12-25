@@ -208,8 +208,12 @@ void spike3_machine::set_switch(uint8_t slot, uint8_t input, bool closed)
 		return;
 	}
 	if (slot >= 32 || input >= 64) return;
+	const bool was_closed = (m_inputs[slot][input / 8] & uint8_t(1u << (input % 8))) == 0;
 	if (closed) m_inputs[slot][input / 8] &= uint8_t(~(1u << (input % 8)));
 	else m_inputs[slot][input / 8] |= uint8_t(1u << (input % 8));
+	// the node's own local rules run off its switches: a coil whose rule names this switch (and
+	// polarity) as its primary contact fires when the switch makes that edge
+	if (closed != was_closed) m_outputs.switch_changed(m_inventory, slot, input, closed, 0);
 }
 
 spike3_inventory spike3_machine::find_devices(uint64_t image_end)
