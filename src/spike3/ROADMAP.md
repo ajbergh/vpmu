@@ -44,7 +44,9 @@ quarter credits: `CREDITS 1/4` is $0.25 of a $1.00 game) and Start after Guided 
 the flipper and slingshot rules arm, and the LCD shows BALL 1 / BACK IN BLACK; Kiki's factory-config patch
 table for AC/DC 0.87.0 is in `spike3_patches.*` (`--patch`, not needed for the start). The lamp writes are
 decoded to the manual's lamps by Kiki's SetLEDMultiple2 grammar (181 lamps driven in a 16 s attract run, 0
-refused; the 16 GI channels at 204 and Coin Enable at 255 on). The ball serve is not modelled yet (the trough
+refused; the 16 GI channels at 204 and Coin Enable at 255 on), and the 0x41 coil rules to their fields
+(switch + polarity, pulse level/ticks, hold level, EOS: the started game's flipper rule is the button switch
+8-SW-25 closed, pulse 255 for 40 ms, hold 30, EOS 8-SW-16). The ball serve is not modelled yet (the trough
 fires repeatedly).
 
 **Phase 3 started 2026-12-25 (AC/DC Remastered 0.87.0, a Kiki version)**: the title's boards now come from

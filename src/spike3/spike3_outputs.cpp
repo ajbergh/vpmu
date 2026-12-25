@@ -233,11 +233,27 @@ void spike3_outputs::frame(const spike3_inventory &inv, uint8_t slot, const uint
 	case 0x4d: // CoilStop: the driver's release
 		if (payload_len >= 1) coil_for(inv, slot, inner[1], now_ns).stops++;
 		break;
-	case 0x41: { // CoilConfig: the driver's rule (armed, or cleared when only its index came)
+	case 0x41: { // CoilConfig: the driver's local rule (a 47/48-byte form), or its clear (one byte)
 		if (payload_len < 1) return;
 		coil &c = coil_for(inv, slot, inner[1], now_ns);
-		if (payload_len >= 2) c.rules++;
-		else c.cleared++;
+		if (payload_len == 1) {
+			c.cleared++;
+			break;
+		}
+		if (payload_len >= 9) {
+			c.rules++;
+			c.rule_pulse_level = inner[2]; // payload[1] kick level
+			c.rule_pulse_ticks = int(inner[3]) | (int(inner[4]) << 8); // payload[2..3], a 1 kHz node's ticks
+			c.rule_hold_level = inner[5]; // payload[4]
+		}
+		if (payload_len >= 27) {
+			// payload[23]: the primary reflex switch (low six bits) and its closed polarity (0x40);
+			// payload[26]: the secondary / end-of-stroke contact (low six bits)
+			const uint8_t prim = inner[24], sec = inner[27];
+			c.rule_primary = int(prim & 0x3fu);
+			c.rule_primary_closed = (prim & 0x40u) != 0;
+			c.rule_secondary = int(sec & 0x3fu);
+		}
 		break;
 	}
 	default: {
@@ -275,7 +291,19 @@ std::string spike3_outputs::summary() const
 			if (c.level >= 0) m += " (level " + std::to_string(c.level) + ", " + std::to_string(c.duration) + " ms)";
 		}
 		if (c.stops) m += " stopped " + std::to_string(c.stops);
-		if (c.rules) m += " rules " + std::to_string(c.rules);
+		if (c.rules) {
+			m += " rules " + std::to_string(c.rules);
+			if (c.rule_primary >= 0) {
+				char r[128];
+				if (c.rule_secondary >= 0)
+					std::snprintf(r, sizeof(r), " (sw %d%s, pulse %d, %d ms, hold %d, eos %d)", c.rule_primary,
+						c.rule_primary_closed ? " closed" : "", c.rule_pulse_level, c.rule_pulse_ticks, c.rule_hold_level, c.rule_secondary);
+				else
+					std::snprintf(r, sizeof(r), " (sw %d%s, pulse %d, %d ms, hold %d)", c.rule_primary,
+						c.rule_primary_closed ? " closed" : "", c.rule_pulse_level, c.rule_pulse_ticks, c.rule_hold_level);
+				m += r;
+			}
+		}
 		if (c.cleared) m += " cleared " + std::to_string(c.cleared);
 		char head[160];
 		std::snprintf(head, sizeof(head), " %s (%d-DR-%d, manual %u)%s;", c.name.c_str(), c.node, c.bit, unsigned(c.manual_id), m.c_str());
