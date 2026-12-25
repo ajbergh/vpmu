@@ -24,6 +24,7 @@
 #pragma once
 
 #include "spike3_drm.h"
+#include "spike3_hle_audio.h"
 #include "spike3_hle_gl.h"
 #include "spike3_linux.h"
 
@@ -73,6 +74,7 @@ public:
 
 	spike3_drm &display() { return m_drm; }
 	spike3_gl &graphics() { return m_gl; }
+	spike3_audio &audio() { return m_audio; }
 	std::string summary() const;
 
 	// The netbridge image's CRC-32 as the bridge reports it: its .text, .rodata and .binary_info
@@ -83,6 +85,7 @@ private:
 	spike3_memory &m_mem;
 	spike3_drm m_drm;
 	spike3_gl m_gl;
+	spike3_audio m_audio;
 	config m_cfg;
 
 	// ---- the netbridge

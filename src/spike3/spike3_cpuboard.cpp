@@ -63,6 +63,13 @@ int64_t spike3_machine::i2c_write(uint16_t slave, const uint8_t *p, uint32_t n)
 		if (slave == 0x1b && uint8_t(reg + i - 1) == 0x1b) m_registers[slave][0x1b] = 0x40;
 	}
 	if (n > 1) m_register_pointer[slave] = uint8_t(reg + n - 1);
+	if (slave == 0x1b) {
+		// the amplifier (TAS5711): its gain registers 0x05-0x09 are the card's volume (spike3_audio)
+		bool has[9] = {};
+		uint8_t val[9] = {};
+		for (const auto &r : m_registers[slave]) if (r.first < 9) { has[r.first] = true; val[r.first] = r.second; }
+		m_audio.amplifier(has, val);
+	}
 	return n;
 }
 

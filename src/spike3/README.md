@@ -92,7 +92,35 @@ owner's OTP key (never stored in this repository).
   with bit 7 (boot) clear; `GetStatus` (`0xff`) returns the count of frames addressed to the board since the
   last one, cleared by it, as Spike 2's does. Both are modelled now (`spike3_nodes.cpp`).
 
+### Phase 2 (in progress): libasound (measured 2026-12-25, Windows x64)
+
+`spike3boot ... --wav <file>` (`spike3_hle_audio.*`).
+
+- **The method, from Kiki's guest shim (`spike3_alsa.inc`) and Spike 2's model:** the host provides
+  `libasound.so.2` (`/usr/lib64`), the 18 `snd_pcm_*` the game imports, with the two symbol versions the game's
+  `.gnu.version_r` asks for (`ALSA_0.9`, and `ALSA_0.9.0rc4` for `snd_pcm_hw_params_get_channels`,
+  `snd_pcm_hw_params_get_rate`, `snd_pcm_hw_params_set_rate_near`): `spike3_hle::stand_in::versions` now carries
+  them into the built library's version tables.
+- One PCM: stereo S16 at 44.1 kHz. `snd_pcm_open("default")` is logged; `snd_pcm_writei` takes the samples and
+  the calling thread waits in emulated time until the card has played them (the DRM page flip's mechanism, so the
+  game's audio thread runs at the card's pace).
+- **The amplifier**: I2C writes to the TAS5711 at slave 0x1b, registers 0x05/0x06/0x07/0x08/0x09, give the card's
+  gain (0x30 unity, 0xff mute, half-dB steps, master and channels multiplied, 0x05 bit 6 shutdown, 0x06 bits 0/1
+  soft mute; Kiki's "Speaker volume" notes). At boot the game writes 0x05=0x8e, 0x07=0x30 (master unity),
+  0x08=0x64 (left -26 dB).
+- **Measured**: 1,728,400 frames (39.2 s) in 40 s of emulated time, 3,272,000 (74.2 s) in 75 s; the WAV's header
+  is RIFF/WAVE, 2 channels, 44100 Hz, 16 bits. ALSA's "Unknown PCM default" and `snd_*` errors are gone from
+  stderr. **The samples are silence** (peak 0 for 75 s): the game writes zeros to the PCM during boot and
+  attract, so whether a real sound reaches it (the volume, a coin, a mode) is not verified. Attract sound may
+  be the attract video's, which needs the video part below.
+
 ## Not done (what stops a game here, in order)
+
+2. **Sound's remaining parts, video, GPIO and the small libraries.** libasound, volume and `--wav` are in
+   (above); libavcodec/libavformat/libavutil (the clips: `spike2_h264` underneath), libgpiod, libglib's threads,
+   libnl, libcurl, GStreamer's two calls and the fork/execve (popen/system) are not.
+
+The earlier list (kept for reference):
 
 The full plan is in [ROADMAP.md](ROADMAP.md) (seven phases, each with its acceptance check), and
 [PROMPTS.md](PROMPTS.md) has a self-contained prompt for each phase. The list below is the short form.

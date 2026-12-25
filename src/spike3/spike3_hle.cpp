@@ -263,6 +263,8 @@ void spike3_hle::start(const config &cfg)
 			imms.push_back(HLE_BASE + uint32_t(m_funcs.size()));
 			export_symbol s;
 			s.name = f.first;
+			const auto ver = in.versions.find(f.first);
+			if (ver != in.versions.end()) s.version = ver->second;
 			syms.push_back(s);
 			m_by_name[fn.name] = m_funcs.size();
 			m_funcs.push_back(std::move(fn));

@@ -21,7 +21,11 @@ Done (see `README.md` in this directory for the measurements):
 emulated time with no stop, 57 flips a second of emulated time; the live speed is about 0.4x real time, so the
 "30 frames a second" is met in emulated time only, which phase 7 revisits.
 
-Not done: phases 2-7. **No Spike 3 game plays, and none is in the supported list.**
+**Phase 2 started 2026-12-25**: libasound provided by the host (the 18 `snd_pcm_*`, stereo S16 44.1 kHz paced in
+emulated time, the TAS5711 amplifier gain, `--wav`); measured 39.2 s of sound in 40 s of emulated time, but the
+samples are silence during boot/attract. Video, GPIO, the small libraries and popen remain.
+
+Not done: phases 2 (rest)-7. **No Spike 3 game plays, and none is in the supported list.**
 
 ## Rules for every phase
 
