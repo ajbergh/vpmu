@@ -112,6 +112,7 @@ private:
 	bool version_of(const board &b, uint8_t v[4]);
 	static void cipher(const uint8_t key[16], uint8_t slot, uint8_t len, uint8_t *buf);
 	uint8_t m_keys[32][16] = {};
+	uint32_t m_node_frames[32] = {};       // frames addressed to each board since its last GetStatus
 	std::map<uint8_t, std::array<uint8_t, 4>> m_versions;
 
 	// ---- the CPU board's own inputs, over SPI: channel 0 (the cabinet's service buttons and coin door)
