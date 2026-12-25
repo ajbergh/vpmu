@@ -31,6 +31,15 @@
 #include <map>
 #include <string>
 
+#if defined(_WIN32)
+#define NOMINMAX
+#include <windows.h>
+#if defined(_MSC_VER)
+#pragma comment(lib, "user32.lib")
+#pragma comment(lib, "gdi32.lib")
+#endif
+#endif
+
 namespace {
 
 std::vector<uint8_t> read_host_file(const std::string &path)
@@ -89,13 +98,115 @@ bool write_wav(const std::string &path, const std::vector<int16_t> &samples)
 	return true;
 }
 
+#if defined(_WIN32)
+
+// A plain Win32 window showing the LCD's latest frame, scaled to fit it: with display_config::bgra the
+// frame comes back as 0x00RRGGBB words, which is a 32-bit BI_RGB DIB
+class frame_window
+{
+public:
+	bool open(const std::string &title)
+	{
+		WNDCLASSW wc{};
+		wc.lpfnWndProc = &frame_window::proc;
+		wc.hInstance = GetModuleHandleW(nullptr);
+		wc.lpszClassName = L"Spike3LcdWindow";
+		wc.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512)); // IDC_ARROW
+		RegisterClassW(&wc);
+		RECT r{ 0, 0, 960, 540 };
+		AdjustWindowRect(&r, WS_OVERLAPPEDWINDOW & ~(WS_THICKFRAME | WS_MAXIMIZEBOX), FALSE);
+		m_hwnd = CreateWindowExW(0, wc.lpszClassName, widen(title).c_str(),
+			WS_OVERLAPPEDWINDOW & ~(WS_THICKFRAME | WS_MAXIMIZEBOX), CW_USEDEFAULT, CW_USEDEFAULT,
+			r.right - r.left, r.bottom - r.top, nullptr, nullptr, wc.hInstance, this);
+		if (!m_hwnd) return false;
+		ShowWindow(m_hwnd, SW_SHOWNORMAL);
+		UpdateWindow(m_hwnd);
+		return true;
+	}
+	void update(const uint8_t *pixels, uint32_t width, uint32_t height)
+	{
+		m_width = width;
+		m_height = height;
+		m_pixels.assign(pixels, pixels + size_t(width) * height * 4);
+		draw();
+	}
+	void pump()
+	{
+		MSG msg;
+		while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+			if (msg.message == WM_QUIT) m_closed = true;
+			TranslateMessage(&msg);
+			DispatchMessageW(&msg);
+		}
+	}
+	bool closed() const { return m_closed; }
+	~frame_window() { if (m_hwnd) DestroyWindow(m_hwnd); }
+
+private:
+	static std::wstring widen(const std::string &s) { return std::wstring(s.begin(), s.end()); }
+	void draw()
+	{
+		if (!m_hwnd || m_pixels.empty()) return;
+		RECT rc{};
+		GetClientRect(m_hwnd, &rc);
+		const int cw = rc.right - rc.left, ch = rc.bottom - rc.top;
+		if (cw <= 0 || ch <= 0) return;
+		BITMAPINFO bmi{};
+		bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+		bmi.bmiHeader.biWidth = int(m_width);
+		bmi.bmiHeader.biHeight = -int(m_height); // top row first
+		bmi.bmiHeader.biPlanes = 1;
+		bmi.bmiHeader.biBitCount = 32;
+		bmi.bmiHeader.biCompression = BI_RGB;
+		HDC dc = GetDC(m_hwnd);
+		SetStretchBltMode(dc, HALFTONE);
+		SetBrushOrgEx(dc, 0, 0, nullptr);
+		StretchDIBits(dc, 0, 0, cw, ch, 0, 0, int(m_width), int(m_height), m_pixels.data(), &bmi, DIB_RGB_COLORS, SRCCOPY);
+		ReleaseDC(m_hwnd, dc);
+	}
+	static LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+	{
+		frame_window *self = nullptr;
+		if (msg == WM_NCCREATE) {
+			self = static_cast<frame_window *>(reinterpret_cast<CREATESTRUCTW *>(lp)->lpCreateParams);
+			SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(self));
+			self->m_hwnd = hwnd;
+		} else {
+			self = reinterpret_cast<frame_window *>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+		}
+		switch (msg) {
+		case WM_ERASEBKGND:
+			return 1;
+		case WM_PAINT: {
+			PAINTSTRUCT ps;
+			BeginPaint(hwnd, &ps);
+			if (self) self->draw();
+			EndPaint(hwnd, &ps);
+			return 0;
+		}
+		case WM_DESTROY:
+			PostQuitMessage(0);
+			return 0;
+		default:
+			break;
+		}
+		return DefWindowProcW(hwnd, msg, wp, lp);
+	}
+	HWND m_hwnd = nullptr;
+	std::vector<uint8_t> m_pixels;
+	uint32_t m_width = 0, m_height = 0;
+	bool m_closed = false;
+};
+
+#endif
+
 } // namespace
 
 int main(int argc, char **argv)
 {
 	std::string root, game, hostname = "000000", gl_dir, frames, wav, press_text;
 	double seconds = 10, frame_ms = 1000;
-	bool trace = false, trace_hle = false, devices = false, rest = false, diag = false, patch = false;
+	bool trace = false, trace_hle = false, devices = false, rest = false, diag = false, patch = false, window = false;
 	for (int i = 1; i < argc; i++) {
 		const std::string a = argv[i];
 		auto next = [&]() -> std::string { return i + 1 < argc ? argv[++i] : std::string(); };
@@ -114,6 +225,7 @@ int main(int argc, char **argv)
 		else if (a == "--rest") rest = true;
 		else if (a == "--diag") diag = true;
 		else if (a == "--patch") patch = true;
+		else if (a == "--window") window = true;
 		else { std::fprintf(stderr, "unknown option %s\n", a.c_str()); return 2; }
 	}
 	if (root.empty()) { std::fprintf(stderr, "spike3boot --root <dir> [--game <guest path>] [--seconds N] [--trace] [--trace-hle]\n"); return 2; }
@@ -147,11 +259,29 @@ int main(int argc, char **argv)
 	};
 	// the title's boards (slot, chip, firmware family): what its cabinet holds (spike3_titles.h)
 	mcfg.boards = spike3_titles::boards_for(title);
-	// the LCD: frames to PNG files, one every frame_ms of emulated time
+	// the LCD: frames to PNG files, one every frame_ms of emulated time; or, with --window, every frame
+	// in a window
 	uint64_t next_frame_ns = 0, saved = 0;
 	mcfg.display.gl_dir = gl_dir;
 	mcfg.display.bgra = false;
-	if (!frames.empty()) {
+#if defined(_WIN32)
+	frame_window viewer;
+	if (window) {
+		if (!viewer.open("Spike 3 - " + title)) {
+			std::fprintf(stderr, "[spike3] --window: the window could not be created\n");
+			return 1;
+		}
+		mcfg.display.bgra = true; // 0x00RRGGBB words: a DIB
+		mcfg.display.want_frame = [](uint64_t, uint64_t) { return true; };
+		mcfg.display.on_frame = [&](const uint8_t *pixels, uint32_t w, uint32_t h, uint64_t, uint64_t) { viewer.update(pixels, w, h); };
+	}
+#else
+	if (window) {
+		std::fprintf(stderr, "[spike3] --window is Windows only\n");
+		return 2;
+	}
+#endif
+	if (!window && !frames.empty()) {
 		std::error_code ec;
 		std::filesystem::create_directories(frames, ec);
 		mcfg.display.want_frame = [&](uint64_t, uint64_t now_ns) { return now_ns >= next_frame_ns; };
@@ -274,6 +404,12 @@ int main(int argc, char **argv)
 			if (machine.inventory().found) { machine.apply_rest_states(); rest_done = true; }
 		}
 		if (now_s >= next_diag) { diag_state(now_s); next_diag = now_s + 2.0; }
+#if defined(_WIN32)
+		if (window) {
+			viewer.pump();
+			if (viewer.closed()) break;
+		}
+#endif
 		for (press &p : presses) {
 			if (!p.down && now_s >= p.at) {
 				machine.set_switch(uint8_t(p.slot), uint8_t(p.input), true);
