@@ -29,6 +29,8 @@ game coping; empty satellites for gobject and gst-*). Video started (`spike3_hle
 libavformat/libavcodec/libavutil log and refuse for now; the probe found the clip path, that the attract clip
 is HEVC (`hev1`), and that the card's FFmpeg fails for want of a V4L2 device. The demuxer/decoder (frames as
 DRM prime buffers or RGBA into the game's external texture) remain - AC/DC's LCD is black from ~26 s until then.
+Measured 2026-12-25: AC/DC Remastered ran 300.0 s of emulated time with no stop and no unknown system call
+(17,667 flips, 298.9 s of sound, 47,117 switch polls; 0.22x real time).
 
 **Phase 3 started 2026-12-25 (AC/DC Remastered 0.87.0, a Kiki version)**: the title's boards now come from
 `spike3_titles.h` (the Kiki profiles' nodebus slots, checked against the `.hex` files); with AC/DC's own six

@@ -176,6 +176,19 @@ imports from the others; only a DT_NEEDED of the game).
   the system-decoder idea can cover HEVC too.
 - **Not verified**: any picture from a clip yet (nothing decodes).
 
+### Phase 2 acceptance: five minutes of emulated time (measured 2026-12-25, Windows x64)
+
+`spike3boot --root acdc --game /games/ac_dc_remastered/game --seconds 300 --gl angle --wav acdc_5min.wav`:
+
+- **Still running after 300.0 s of emulated time** in 1381.9 s wall (0.22x real time, one CPU thread), no stop,
+  **no unknown system call** (1,066,339,047 system calls); the only "not modelled" notes are the three termios
+  ioctls on `/dev/ttyAMA5` (TIOCGSOFTCAR, TIOCSSOFTCAR, TIOCSBRK) the game tries and ignores.
+- 17,667 flips (58.9 a second of emulated time); `0x11` switch polls x47,117 (six boards at ~14/s each);
+  sound 13,182,000 frames (298.9 s at 44100 Hz), 568,708 non-zero samples, peak 26,142, RMS 793 (real sound:
+  boot chime, jingles - the attract clip is silent because its picture/audio is not decoded).
+- **Still not met**: a video clip playing in the attract loop (the clip decode is the next work item); the
+  gallery of the attract slides still ends at ~26 s of the game's clock with the screen black (HEVC clip).
+
 ### Phase 3 (started): switches, `--press` (measured 2026-12-25)
 
 - `spike3_machine::set_switch(slot, input, closed)` closes a board's switch (input p: byte p/8, bit p%8, 1 = open;
@@ -236,10 +249,10 @@ Kiki has this exact version (`AC_DC_REMASTERED/0.87.0`), so its profile gives th
 
 ## Not done (what stops a game here, in order)
 
-2. **Sound's remaining parts, video, GPIO and the small libraries.** libasound, volume and `--wav` are in
-   (above); libavcodec/libavformat/libavutil (the clips: `spike2_h264` underneath - AC/DC's attract clip is
-   HEVC and its missing picture is what turns the LCD black from ~26 s), libgpiod, libglib's threads,
-   libnl, libcurl, GStreamer's two calls and the fork/execve (popen/system) are not.
+2. **Video: the clips** (libavcodec/libavformat/libavutil: the stand-ins exist and refuse; the decoder and
+   the picture delivery to the game's external texture are next). Sound, libgpiod, libglib's threads and main
+   loop, libnl, libcurl and GStreamer's two calls are in (above); popen/system stays refused and the game
+   copes.
 
 The earlier list (kept for reference):
 
