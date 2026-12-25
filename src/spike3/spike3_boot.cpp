@@ -4,14 +4,18 @@
 //
 //     spike3boot --root <extracted root, with the title's folder under games/> [--game /games/<name>/game]
 //                [--seconds <s>] [--trace] [--trace-hle] [--hostname <name>]
+//                [--gl <ANGLE directory> [--frames <directory>] [--frame-ms <ms>]]
 //
 // Runs the game program for the given emulated time and reports where its threads stand and what it
-// asked of the machine's devices.
+// asked of the machine's devices. With --gl the LCD is drawn (ANGLE's libEGL and libGLESv2 from that
+// directory), and --frames saves what it shows as PNG files, one every --frame-ms of emulated time
+// (1000 by default).
 
 #include "spike3_cpu.h"
 #include "spike3_devices.h"
 #include "spike3_linux.h"
 #include "spike3_memory.h"
+#include "spike3_png.h"
 
 #include <chrono>
 #include <filesystem>
@@ -41,8 +45,8 @@ std::vector<uint8_t> read_host_file(const std::string &path)
 
 int main(int argc, char **argv)
 {
-	std::string root, game, hostname = "000000";
-	double seconds = 10;
+	std::string root, game, hostname = "000000", gl_dir, frames;
+	double seconds = 10, frame_ms = 1000;
 	bool trace = false, trace_hle = false;
 	for (int i = 1; i < argc; i++) {
 		const std::string a = argv[i];
@@ -51,6 +55,9 @@ int main(int argc, char **argv)
 		else if (a == "--game") game = next();
 		else if (a == "--seconds") seconds = std::atof(next().c_str());
 		else if (a == "--hostname") hostname = next();
+		else if (a == "--gl") gl_dir = next();
+		else if (a == "--frames") frames = next();
+		else if (a == "--frame-ms") frame_ms = std::atof(next().c_str());
 		else if (a == "--trace") trace = true;
 		else if (a == "--trace-hle") trace_hle = true;
 		else { std::fprintf(stderr, "unknown option %s\n", a.c_str()); return 2; }
@@ -81,6 +88,25 @@ int main(int argc, char **argv)
 		{ 8, 0x042D502B, "pinnode", "LPC1112_101", false, false },
 		{ 9, 0x042D502B, "pinnode", "LPC1112_101", false, false },
 	};
+	// the LCD: frames to PNG files, one every frame_ms of emulated time
+	uint64_t next_frame_ns = 0, saved = 0;
+	mcfg.display.gl_dir = gl_dir;
+	mcfg.display.bgra = false;
+	if (!frames.empty()) {
+		std::error_code ec;
+		std::filesystem::create_directories(frames, ec);
+		mcfg.display.want_frame = [&](uint64_t, uint64_t now_ns) { return now_ns >= next_frame_ns; };
+		mcfg.display.on_frame = [&](const uint8_t *rgba, uint32_t w, uint32_t h, uint64_t frame, uint64_t now_ns) {
+			const uint64_t every = uint64_t(frame_ms * 1e6);
+			next_frame_ns = now_ns - now_ns % every + every;
+			char name[64];
+			std::snprintf(name, sizeof(name), "/lcd_%07.3f.png", double(now_ns) / 1e9);
+			if (spike3_write_png(frames + name, rgba, w, h)) {
+				saved++;
+				std::fprintf(stderr, "[spike3] frame %llu (%ux%u) saved as %s%s\n", (unsigned long long)frame, w, h, frames.c_str(), name);
+			}
+		};
+	}
 	machine.start(mcfg);
 
 	spike3_linux::config cfg;
@@ -120,5 +146,7 @@ int main(int argc, char **argv)
 	std::fprintf(stderr, "%s\n", os.thread_summary().c_str());
 	std::fprintf(stderr, "%s\n", os.device_summary().c_str());
 	std::fprintf(stderr, "%s\n", machine.summary().c_str());
+	std::fprintf(stderr, "[spike3] the game flipped %llu pictures to the panel (%.1f a second of emulated time), %llu saved\n",
+		(unsigned long long)machine.graphics().frames(), double(machine.graphics().frames()) / (double(total) / double(cfg.clock_hz)), (unsigned long long)saved);
 	return os.state() == spike3_linux::status::running ? 0 : 1;
 }

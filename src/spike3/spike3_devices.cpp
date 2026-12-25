@@ -72,6 +72,10 @@ void spike3_machine::start(const config &cfg)
 	m_backbox_percent = 100;
 	std::memset(m_keys, 0, sizeof(m_keys));
 	m_drm.start(cfg.display_width, cfg.display_height, 60);
+	spike3_gl::display_config display = cfg.display;
+	display.lcd_width = cfg.display_width;
+	display.lcd_height = cfg.display_height;
+	m_gl.start(display, cfg.log);
 
 	// the netbridge's image: its CRC and version, as the bridge reports them
 	std::vector<uint8_t> elf, text;
@@ -114,6 +118,8 @@ void spike3_machine::start(const config &cfg)
 void spike3_machine::configure(spike3_linux::config &cfg)
 {
 	cfg.devices = this;
+	// Mesa's libgbm, libEGL and libGLESv2 need a GPU the machine has not: the host's stand for them
+	cfg.stand_ins = m_gl.libraries();
 	// what the game reads of the board's identity (a NUL-terminated string)
 	static const char serial[] = "10000000c0ffee00";
 	cfg.files.push_back({ SERIAL_PATH, reinterpret_cast<const uint8_t *>(serial), sizeof(serial), nullptr });
@@ -145,13 +151,13 @@ void spike3_machine::opened(const std::string &path)
 
 bool spike3_machine::readable(const std::string &path, uint64_t now_ns) const
 {
-	(void)now_ns;
+	if (path == "/dev/dri/card1") return m_drm.readable(now_ns); // a page flip's completion is due
 	return path == "/dev/ttyAMA5" && !m_tx.empty();
 }
 
 int64_t spike3_machine::read(const std::string &path, uint8_t *dst, uint64_t len, uint64_t now_ns)
 {
-	(void)now_ns;
+	if (path == "/dev/dri/card1") return m_drm.read(dst, len, now_ns); // 0: no event is due yet, and a blocking read waits
 	if (path == "/dev/ttyAMA5") {
 		if (m_tx.empty()) return EMPTY; // a quiet port with VMIN/VTIME 0: nothing, and the read is over
 		const size_t n = std::min<size_t>(size_t(len), m_tx.size());
