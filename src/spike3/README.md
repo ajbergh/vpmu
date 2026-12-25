@@ -120,19 +120,63 @@ owner's OTP key (never stored in this repository).
   slot 0 is the CPU board's SPI channel 0). `spike3boot --press <slot>:<input>[@<seconds>[:<hold_ms>]]` scripts
   it on the emulated clock. Transformers' numbers (Kiki's `machine_profile.c` 0.87.0): Start Button 1:11, Left
   Coin 1:16, coin door interlock 0:23 (channel 0).
-- **The coin press did not register**: `--press 1:16@24,1:11@27` closes and opens the inputs as scripted, but the
-  LCD still shows CREDITS 0 at 35 s and 45 s, and the WAV is silence (so sound is still unverified in a started
-  game - the user's note is right that attract has none).
-- **Why**: in 45 s of emulated time the game's node frames (0x41) carry only inner `f0`, `f1`, `f9`, `fa`, `fc`,
-  `fe`, `ff` (and LED updates `0x86`); **no `0x11` switch poll was sent**, so the 1.00.0 build's switch read is
-  not the command the model answers (the 1.44.0 pin firmware family or this title's tables use another). The
-  netbridge summary's `41/00` count is every 0x41 frame (the frame counter keys them all under `cmd << 8`), not an
-  inner command 0x00. Finding the switch read path is the next step (phase 3).
+- **Transformers 1.00.0's coin press did not register**: `--press 1:16@24,1:11@27` closes and opens the inputs as
+  scripted, but the LCD still shows CREDITS 0, and the WAV is silence. In 45 s of emulated time that build's
+  node frames (0x41) carry only inner `f0`, `f1`, `f9`, `fa`, `fc`, `fe`, `ff` (and LED updates `0x86`); **no
+  `0x11` switch poll was sent**. The netbridge summary's `41/00` count is every 0x41 frame (the frame counter
+  keys them all under `cmd << 8`), not an inner command 0x00. Its board list was also the hard-coded one (see
+  below).
+
+### AC/DC Remastered 0.87.0: the boards, switches and sound (measured 2026-12-25, Windows x64)
+
+Kiki has this exact version (`AC_DC_REMASTERED/0.87.0`), so its profile gives the cabinet's facts.
+
+- **The title's boards (`spike3_titles.h`, from Kiki's nodebus slot tables and checked against the `.hex` files)**
+  are now used instead of the hard-coded list: AC/DC Remastered 0.87.0 has six node boards - slot 1 the cabinet
+  board (`pinnode`, LPC1112FHN33/101, chip id `0x042D502B`), slot 4 the QR reader (`node4`,
+  LPC1124JBD48/303, `0x00140040`), slot 7 the backbox LED board (`ws2812node`, LPC1313, `0x2C40102B`) and slots
+  8, 9, 10 the playfield boards (`pinnode`, LPC1313). **With the old Transformers list** AC/DC never got past
+  node classification: the game only sent `0xfe`/`0xfa`/`0xf9`/`0xfc` probes (3,907 0x41 frames in 20 s) and
+  never polled a switch. **With its own list** the enumeration completes: "slot 1 runs
+  pinnode-LPC1112_101-1_43_0.hex, version 1.43.0", "slot 4 runs node4-LPC1124_303-1_43_0.hex", slot 7
+  ws2812node, slots 8/9/10 pinnode-LPC1313 - the `.hex` header's family byte matches Kiki's per-slot versions
+  (1, 3, 5, 1, 1, 1).
+- **It draws**: the boot screen ("AC/DC REMASTERED PRE/LE", "U.S.A.", "V0.87.0", "ENGLISH - 0", the Stern
+  logo), then the attract slides ("PLAYER 1 / 00", "REPLAY AT 20,000,000", "CREDITS 0/4", "1/1.00 3/2.00"),
+  1920x1080, 50-57 flips a second of emulated time. **From about 26 s of the game's clock the LCD is black**:
+  the attract loop's clip is HEVC and can't be decoded (`Failed to find a V4L2 device for H265`, `Failed setup
+  for format drm_prime`, then `VP-ERR VideoFrame: invalid DRM frame dropped` in a stream) - phase 2's video work.
+- **Its node traffic** now includes the switch poll: `0x11` x2500-3900 to every board (12 reply bytes wanted:
+  the 8 input bytes, the 2-byte age word, checksum and status; the seed byte changes every poll and the reply is
+  `rol(seed, i) ^ image[i]`), coils `0x40` (11 bytes), rules `0x41` (3-byte clear and the 48-byte rule: one rule
+  during the boot driver test at ~24 s then its clear), `0x46` masks, LED updates `0x84/0x85/0x96/0x97/0xa6/0xaa/
+  0xb4..0xb6`, `0xf2` x40 for the QR board, `0x11` x1250-3900. The boot "driver test" pulses every coil of slots
+  1, 8, 9 and 10 once.
+- **The switch reaches the game's own table** (Kiki's AC/DC anchors: switch array pointer `0x460d3b0`, record
+  stride `0x30`, state at +0x28; channel idle `0x460d668`, stride `0xb0`): `--press 1:16` (Left Coin, `1-SW-16`,
+  runtime sw_id 83) makes its state 0x00 and the channel-1 idle `ff ff fe`; `--press 1:11` (Start, sw_id 81)
+  gives state 0x00 and idle `ff f7 ff`. The **left coin gives a credit**: the LCD shows "CREDITS 1/4" about 1.2 s
+  after the press, and the coin sound plays. **Sound is real now** (`--wav`): the 45 s run wrote 1,936,000
+  frames (43.9 s) with 742,764 non-zero samples, peak 26407; the boot chime (0-6 s), a jingle at 14-15 s and the
+  coin/start sounds.
+- **The cabinet's switches are derived by the game**: channel 1 (coins, START, Action, tilt, slam) is not read
+  from slot 1's poll directly - the game snapshots the slot-1 `0x11` reply (`0x436b020` in Kiki's notes) and
+  rebuilds channel 1 from that snapshot plus the CPU board's SPI (channel 0) byte 3, whose low three bits the
+  bridge's `0x15` status is folded into (Action/Start/adjacent at derived bits 2/13/11). Our
+  `set_switch(1, ...)` arrives through that snapshot (verified in the idle buffer above).
+- **Balls and rest states**: the game reads 6 balls installed when the trough switches are closed (slot 8 inputs
+  32-37, Trough 6..1, Kiki manual 15-20; `--press 8:32@0:900000,...`); they rest open in the model until a table
+  closes them (phase 3's rest states).
+- **START didn't start a game yet**: with a credit on the board, `--press 1:11` reaches the game's switch table
+  (sw_id 81 = 0) and a start-button sound plays, but no new coil rule, trough pulse or flipper rule follows
+  (`41/41` stays at 6, `41/40` at 28-29). The likeliest cause is the missing attract video holding the game in
+  its video phase; to be re-checked once the decoder is in. Not verified.
 
 ## Not done (what stops a game here, in order)
 
 2. **Sound's remaining parts, video, GPIO and the small libraries.** libasound, volume and `--wav` are in
-   (above); libavcodec/libavformat/libavutil (the clips: `spike2_h264` underneath), libgpiod, libglib's threads,
+   (above); libavcodec/libavformat/libavutil (the clips: `spike2_h264` underneath - AC/DC's attract clip is
+   HEVC and its missing picture is what turns the LCD black from ~26 s), libgpiod, libglib's threads,
    libnl, libcurl, GStreamer's two calls and the fork/execve (popen/system) are not.
 
 The earlier list (kept for reference):

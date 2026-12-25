@@ -20,6 +20,7 @@
 #include "spike3_linux.h"
 #include "spike3_memory.h"
 #include "spike3_png.h"
+#include "spike3_titles.h"
 
 #include <chrono>
 #include <filesystem>
@@ -120,7 +121,8 @@ int main(int argc, char **argv)
 	spike3_machine machine(mem);
 
 	// the title's folder on the host, for the node firmware, the bridge's and the power board's images
-	const std::string game_dir = root + "/games/" + game.substr(game.find("/games/") == 0 ? 7 : 0, game.rfind('/') - (game.find("/games/") == 0 ? 7 : 0));
+	const std::string title = game.substr(game.find("/games/") == 0 ? 7 : 0, game.rfind('/') - (game.find("/games/") == 0 ? 7 : 0));
+	const std::string game_dir = root + "/games/" + title;
 	spike3_machine::config mcfg;
 	mcfg.log = [](const std::string &line) { std::fprintf(stderr, "[spike3] %s\n", line.c_str()); };
 	mcfg.read_file = [&](const std::string &name, std::vector<uint8_t> &out) { out = read_host_file(game_dir + "/" + name); return !out.empty(); };
@@ -130,12 +132,8 @@ int main(int argc, char **argv)
 		for (const auto &e : std::filesystem::directory_iterator(game_dir, ec)) names.push_back(e.path().filename().string());
 		return names;
 	};
-	// Transformers' boards (slot, chip, firmware family): the cabinet and the two playfield boards
-	mcfg.boards = {
-		{ 1, 0x042D502B, "pinnode", "LPC1112_101", false, false },
-		{ 8, 0x042D502B, "pinnode", "LPC1112_101", false, false },
-		{ 9, 0x042D502B, "pinnode", "LPC1112_101", false, false },
-	};
+	// the title's boards (slot, chip, firmware family): what its cabinet holds (spike3_titles.h)
+	mcfg.boards = spike3_titles::boards_for(title);
 	// the LCD: frames to PNG files, one every frame_ms of emulated time
 	uint64_t next_frame_ns = 0, saved = 0;
 	mcfg.display.gl_dir = gl_dir;
