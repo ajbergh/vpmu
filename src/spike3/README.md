@@ -144,6 +144,38 @@ the card's at (`/usr/lib`), plus empty ones where the card's copies would otherw
   the coin still gives CREDITS 1/4 at 24.9 s), Transformers 1.00.0 still draws (600 flips by 20 s); no unknown
   system call. **Still open: the libav* libraries (the clips) - see below.**
 
+### Phase 2: the video libraries, started (measured 2026-12-25, Windows x64)
+
+`spike3_hle_av.*`: stand-ins for `libavformat.so.59` (9), `libavcodec.so.59` (10), `libavutil.so.57` (6)
+(symbol versions LIBAVFORMAT_59, LIBAVCODEC_59, LIBAVUTIL_57) and an empty `libavfilter.so.8` (the card's
+imports from the others; only a DT_NEEDED of the game).
+
+- **What the game does** (its own strings, `SpiVideoStreamDecoderBase.cpp`): `avformat_alloc_context`,
+  `avformat_open_input(path)` (an empty filename for its preload: "Cannot open input file '%s'"),
+  `avformat_find_stream_info`, `av_find_best_stream`; `av_hwdevice_find_type_by_name("drm")`,
+  `avcodec_find_decoder_by_name("h264_v4l2m2m" - the one literal; FFmpeg's own HEVC decoder was reached for an
+  HEVC clip)`, `avcodec_get_hw_config`, `av_hwdevice_ctx_create`, `avcodec_alloc_context3`,
+  `avcodec_parameters_to_context`, `avcodec_open2`, then a thread reading `av_read_frame` packets
+  (`pkt->pts`), `avcodec_send_packet` and `avcodec_receive_frame`; the frame is expected as a DRM prime
+  buffer (`AV_PIX_FMT_DRM_PRIME`: an `AVDRMFrameDescriptor` with a dma-buf fd), which the game imports with
+  `eglCreateImageKHR(EGL_LINUX_DMA_BUF_EXT)` and `glEGLImageTargetTexture2DOES` on a `GL_TEXTURE_EXTERNAL_OES`
+  texture (we saw that EGL sequence in the trace).
+- **The clips are files**: the first one AC/DC opens is
+  `./assets/lcd/auto_loaded/60ed7e5036b8ce09d35a3e101ea6fc1380b37d97/scene.assets/2.asset/0.asset` (969,183
+  bytes, QuickTime/MP4 with an `hev1` HEVC video track and `mp4a` audio). Of its 93 video clips, 85 are
+  H.264 (`avc1`) and 8 HEVC (`hev1`/`hvc1`).
+- **Why the card's own FFmpeg fails**: there is no V4L2 device: `Failed to find a V4L2 device for H265`,
+  `Failed setup for format drm_prime: hwaccel initialisation returned error.`, then the game's
+  `VP-ERR VideoFrame: invalid DRM frame dropped (format 0, desc ...)` in a stream. With no picture the
+  attract scene's screen stays black from ~26 s of the game's clock.
+- **The probe**: the stand-ins log and refuse for now (`avformat_open_input("./assets/...0.asset")` logged at
+  8.9 s; it returns -ENOENT so the game prints "Cannot open input file" and runs on to attract, 47.6 M syscalls
+  in 14 s, no stop). Next: an MP4 demuxer behind avformat and a decoder behind avcodec. For HEVC on Windows
+  there is no Media Foundation decoder here (`mfh265dec.dll` is absent); VPinballX-10.9.0 on this machine
+  carries `avcodec64-63.dll` (FFmpeg, by dlopen the same way `spike2_h264` uses FFmpeg on Linux/macOS), so
+  the system-decoder idea can cover HEVC too.
+- **Not verified**: any picture from a clip yet (nothing decodes).
+
 ### Phase 3 (started): switches, `--press` (measured 2026-12-25)
 
 - `spike3_machine::set_switch(slot, input, closed)` closes a board's switch (input p: byte p/8, bit p%8, 1 = open;

@@ -80,6 +80,7 @@ void spike3_machine::start(const config &cfg)
 	m_gl.start(display, cfg.log);
 	m_audio.start(cfg.log);
 	m_small.start(cfg.log);
+	m_video_libs.start(cfg.log);
 
 	// the netbridge's image: its CRC and version, as the bridge reports them
 	std::vector<uint8_t> elf, text;
@@ -127,6 +128,7 @@ void spike3_machine::configure(spike3_linux::config &cfg)
 	cfg.stand_ins = m_gl.libraries();
 	for (auto &lib : m_audio.libraries()) cfg.stand_ins.push_back(lib);
 	for (auto &lib : m_small.libraries()) cfg.stand_ins.push_back(lib);
+	for (auto &lib : m_video_libs.libraries()) cfg.stand_ins.push_back(lib);
 	// what the game reads of the board's identity (a NUL-terminated string)
 	static const char serial[] = "10000000c0ffee00";
 	cfg.files.push_back({ SERIAL_PATH, reinterpret_cast<const uint8_t *>(serial), sizeof(serial), nullptr });
