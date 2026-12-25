@@ -26,6 +26,8 @@ and what does not is below; do not read this directory as "Spike 3 support" unti
 | File | What |
 |---|---|
 | `spike3_devices.*`, `spike3_netbridge.cpp`, `spike3_nodes.cpp`, `spike3_cpuboard.cpp` | `spike3_machine`: the devices the game reaches through `/dev` |
+| `spike3_hle_gl.*`, `spike3_hle_gl_{gbm,egl,image,gles,objects,draw,query,host}.cpp`, `spike3_gl_impl.h`, `spike3_gl_host.h` | `spike3_gl`: the game's libgbm, libEGL and libGLESv2, provided by the host over ANGLE (`--gl`) |
+| `spike3_png.h` | the harness's PNG writer (`--frames`) |
 | `spike3_boot.cpp` | `spike3boot`, the standalone harness (`cmake --build ... --target spike3boot`) |
 
 - **`/dev/ttyAMA5`, the netbridge** (an RP2040 on the CPU board): `STX cmd id payload checksum ETX`, with
@@ -41,27 +43,61 @@ and what does not is below; do not read this directory as "Spike 3 support" unti
   does (unread bytes 0x55, status bit 2).
 - **`/dev/spidev4.0`**: the cabinet's own inputs (channel 0), at rest.
 - **`/dev/i2c-10`**: the 32 KiB EEPROMs at 0x50 and 0x57, the amplifier's registers.
-- **`/dev/dri/card1`**: KMS dumb buffers (`spike3_drm`), 1920x1080.
+- **`/dev/dri/card1`**: KMS (`spike3_drm`), 1920x1080: dumb buffers, one CRTC, two connected HDMI connectors,
+  `PAGE_FLIP` with its completion events at 60 Hz.
 
 ## Measured with Transformers MTMTE LE 1.00.0 (`spike3boot`, Windows x64)
 
 The card's partitions are LUKS2 volumes; the set was extracted with Kiki's `spike_extract_win.py` and the
 owner's OTP key (never stored in this repository).
 
-- The program loads through Stern's own dynamic linker and libraries and runs at about 12x real time.
+- The program loads through Stern's own dynamic linker and libraries and runs at about 12x real time with no drawing.
 - Past the netbridge's identity checks (`netbridge image okay, CRC32=0x9b708f9f`), the power distribution
   board's (`power dist. runtime image matches, not written`, `detected Spike 3 power distribution board`).
-- It opens `/dev/dri/card1`, reads one CRTC, connector and encoder, and then calls `gbm_create_device`.
+
+### Phase 1: the LCD (measured 2026-12-25, Windows x64, ANGLE from an Electron build's `libEGL.dll`/`libGLESv2.dll`)
+
+`spike3boot --root <card> --game /games/transformers_mtmte_le/game --gl <ANGLE dir> --frames <dir> --frame-ms N`
+
+- **What the game needs.** `libgbm.so.1`, `libEGL.so.1` and `libGLESv2.so.2` are Mesa's on the card
+  (`/usr/lib64`, with GPU drivers the machine has not): the host provides all three (`spike3_hle_gl*.cpp`, the
+  16 `gbm_*`, 14 `egl*` the game imports plus the EGL extensions it takes by name, and the 73 `gl*`). The card's own
+  `libdrm` runs as it is, on `spike3_drm`'s ioctls: no libdrm stand-in was needed.
+- **The path.** `gbm_bo_create` makes a KMS dumb buffer (so the handle `drmModeAddFB` gets is real) with a
+  bookkeeping object over it; `eglCreateImageKHR` (a dma-buf descriptor from `gbm_bo_get_fd`) and
+  `glEGLImageTargetTexture2DOES` make a texture of it, which the game draws into through a framebuffer object;
+  `drmModePageFlip` is the frame. On the flip the host reads that texture back through four pixel buffers behind
+  fences into `display_config::on_frame` (or `lcd_storage`) and queues the completion event, a 32-byte
+  `drm_event_vblank` the game reads from the DRM fd (`drmHandleEvent`) at the next 60 Hz vertical blank; `poll`
+  on the fd is readable when one is due.
+- **Display facts, from the game's behaviour.** The LCD is **1920x1080**, landscape, drawn the right way up when
+  the buffer's rows are kept in GL's order (read back flipped, the first run showed everything upside down). It
+  asks for `display_number 1` and **fails `create_window` (27 retries) with one connector**: `card1` reports one
+  CRTC and **two** connected connectors with two encoders (the CM4's two HDMI outputs, as Kiki's protocol notes
+  say). No flip to a second CRTC was seen in 100 s of attract; whether another title uses one is not known.
+- **Result.** The boot screen (Stern logo, "TRANSFORMERS: MTMTE PRE/LE", "V1.00.0", "U.S.A.", "ENGLISH - 0"), then
+  the attract loop (the title, "ADD CREDITS 1/1.00 3/2.00", "HIGH SCORE #2 EAG 40,000,000", the Stern logo) were
+  looked at in the PNGs. **No `failed to create GBM device`, no unknown system call, no stop in 100 s of emulated
+  time.** The game flips 57 pictures a second of emulated time.
+- **Not met: 30 frames a second of wall time.** The emulation runs at about 0.4x real time with the LCD drawing
+  (100 s of emulated time in 248 s on this machine, one CPU thread), so about 23 flips a second of wall time; the
+  game's own clock is the emulated one, so it plays at the right speed in emulated time but not yet live.
+  Phase 7's performance work (translate-ahead, thread use) is where this goes; nothing was tuned here.
+- **What the first screens still print on stderr** (phase 2): ALSA's "Unknown PCM default" (no sound device),
+  `Failed to find a V4L2 device for H265` and `invalid DRM frame dropped` (the attract video, whose hardware
+  decoder the game asks libavcodec for), `failed to write BQ coefficients` (the amplifier), and the GPIO sysfs path.
+- **A node-bus fact found on the way.** The game puts each pin board into "runtime mode" and stops with a null
+  read (`failed to switch node 1 into boot mode`'s check) unless the board's `GetVersion` ends with the family
+  byte at +14 of the `.hex` header's type-06 record (the fourth version byte) and its first byte is the address
+  with bit 7 (boot) clear; `GetStatus` (`0xff`) returns the count of frames addressed to the board since the
+  last one, cleared by it, as Spike 2's does. Both are modelled now (`spike3_nodes.cpp`).
 
 ## Not done (what stops a game here, in order)
 
 The full plan is in [ROADMAP.md](ROADMAP.md) (seven phases, each with its acceptance check), and
 [PROMPTS.md](PROMPTS.md) has a self-contained prompt for each phase. The list below is the short form.
 
-1. **The graphics libraries.** The game's own libgbm/libEGL/libGLESv2 are Mesa's and need a GPU driver the
-   emulated machine does not have (`failed to create GBM device`). They have to be provided by the host as
-   stand-in libraries, as Spike 2's are (`spike2_hle_gl.cpp`: 64-bit pointers, the GBM/KMS present path through
-   `drmModePageFlip` rather than `eglSwapBuffers`, ANGLE underneath). 73 GL functions and 14 EGL functions, 16 GBM and 13 libdrm.
+1. ~~The graphics libraries~~ - done, see "Phase 1" above (live speed is not).
 2. **Sound** (`libasound`, 18 functions), **video** (the game decodes H.264/HEVC through libavcodec 59:
    25 functions, which VPMU would provide on top of its own decoder, `spike2_h264`), GPIO (`libgpiod`, 8),
    and the small ones (libglib's 7, uuid's 7, libnl's 29, curl's 9, GStreamer's 2).

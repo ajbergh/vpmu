@@ -17,7 +17,11 @@ Done (see `README.md` in this directory for the measurements):
 - Transformers MTMTE LE 1.00.0 runs under `spike3boot` at about 12x real time, passes the netbridge CRC check
   (`0x9b708f9f`) and the power board's image check, and stops at `failed to create GBM device`.
 
-Not done: everything below. **No Spike 3 game plays, and none is in the supported list.**
+**Phase 1 (graphics) done 2026-12-25** (README "Phase 1"): the boot screen and the attract loop draw, 100 s of
+emulated time with no stop, 57 flips a second of emulated time; the live speed is about 0.4x real time, so the
+"30 frames a second" is met in emulated time only, which phase 7 revisits.
+
+Not done: phases 2-7. **No Spike 3 game plays, and none is in the supported list.**
 
 ## Rules for every phase
 

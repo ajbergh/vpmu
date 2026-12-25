@@ -71,6 +71,7 @@ void spike3_machine::start(const config &cfg)
 	m_cmd27 = 0;
 	m_backbox_percent = 100;
 	std::memset(m_keys, 0, sizeof(m_keys));
+	std::memset(m_node_frames, 0, sizeof(m_node_frames));
 	m_drm.start(cfg.display_width, cfg.display_height, 60);
 	spike3_gl::display_config display = cfg.display;
 	display.lcd_width = cfg.display_width;

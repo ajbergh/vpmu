@@ -43,7 +43,8 @@ bool spike3_machine::version_of(const board &b, uint8_t v[4])
 			if (text[i] != ':' || text[i + 1] != '1' || text[i + 2] != '0' || text[i + 7] != '0' || text[i + 8] != '6') continue;
 			uint8_t o[16];
 			for (int k = 0; k < 16; k++) o[k] = uint8_t(nibble(text[i + 9 + 2 * k]) << 4 | nibble(text[i + 10 + 2 * k]));
-			const std::array<uint8_t, 4> r = { uint8_t(o[4] ^ o[0] ^ o[1]), uint8_t(o[6] ^ o[2] ^ o[3]), uint8_t(o[8] ^ o[5] ^ o[7]), 0 };
+			// +4 major, +6 minor, +8 patch unscrambled; +14, which passes as it is, the board family id GetVersion ends with
+			const std::array<uint8_t, 4> r = { uint8_t(o[4] ^ o[0] ^ o[1]), uint8_t(o[6] ^ o[2] ^ o[3]), uint8_t(o[8] ^ o[5] ^ o[7]), o[14] };
 			m_versions[b.slot] = r;
 			std::memcpy(v, r.data(), 4);
 			log("bridge: slot " + std::to_string(b.slot) + " runs " + f + ", version " + std::to_string(r[0]) + "." + std::to_string(r[1]) + "." + std::to_string(r[2]));
@@ -88,6 +89,18 @@ void spike3_machine::node_frame(const std::vector<uint8_t> &f, uint64_t now_ns)
 	const uint8_t hint = has_hint ? payload[hint_at] : 0;
 	m_cmd_counts[(uint32_t(0x41) << 8) | cmd]++;
 	const board *b = board_at(slot);
+	if (first_time("node-seen-" + std::to_string(slot) + "-" + std::to_string(cmd) + "-" + std::to_string(inner_len) + "-" + std::to_string(hint))) {
+		char text[160];
+		int n = std::snprintf(text, sizeof(text), "node: slot %u%s inner 0x%02x len %u, %u reply bytes wanted:", unsigned(slot), b ? "" : " (no board)", unsigned(cmd), unsigned(inner_len), unsigned(has_hint ? hint : 0));
+		for (int i = 1; i < inner_len && i < 12 && n < int(sizeof(text)) - 4; i++) n += std::snprintf(text + n, sizeof(text) - size_t(n), " %02x", inner[i]);
+		log(text);
+	}
+
+	// A board counts the frames addressed to it, the GetStatus itself among them; GetStatus (0xff) gives the count
+	// since the last one and clears it (the game compares it with its own count of what it sent the slot), and a
+	// reset (0xf1) starts it over
+	if (b) m_node_frames[slot]++;
+	if (cmd == 0xf1) m_node_frames[slot] = 0;
 
 	if (cmd == 0xf0 && inner_len >= 2) { // traffic: which slots the enumeration still yields
 		switch (inner[1]) {
@@ -109,9 +122,11 @@ void spike3_machine::node_frame(const std::vector<uint8_t> &f, uint64_t now_ns)
 		uint8_t v[4] = { 1, 33, 0, 0 };
 		version_of(*b, v);
 		if (hint >= 10) {
+			out[0] = slot; // [address | boot << 7]: the board runs its application
 			out[1] = v[0]; out[2] = v[1]; out[3] = v[2];
 			out[4] = uint8_t(b->chip); out[5] = uint8_t(b->chip >> 8); out[6] = uint8_t(b->chip >> 16); out[7] = uint8_t(b->chip >> 24);
 			if (hint >= 12) { out[8] = 0xe8; out[9] = 0x03; } // a board's ticks, 1000 a second
+			if (hint >= 13) out[10] = v[3];
 		}
 		node_reply(id, out);
 		return;
@@ -125,10 +140,20 @@ void spike3_machine::node_frame(const std::vector<uint8_t> &f, uint64_t now_ns)
 		node_reply(id, out);
 		return;
 	}
-	case 0xff: case 0xfa: case 0xfc: case 0xfd: case 0xf9: case 0xf2: // status, probes and key fetches: a checked block
+	case 0xff: // GetStatus: [frames taken since the last GetStatus, u32][status bits, u32]
+		if (hint >= 10) for (int i = 0; i < 4; i++) out[size_t(i)] = uint8_t(m_node_frames[slot] >> (8 * i));
+		m_node_frames[slot] = 0;
+		node_reply(id, out);
+		return;
+	case 0xfa: case 0xfc: case 0xfd: case 0xf9: case 0xf2: // probes and key fetches: a checked block
 		node_reply(id, out);
 		return;
 	default:
+		if (first_time("node-cmd-" + std::to_string(slot) + "-" + std::to_string(cmd))) {
+			char text[96];
+			std::snprintf(text, sizeof(text), "bridge: slot %u inner command 0x%02x (%u bytes, %u wanted) is not modelled: no reply", unsigned(slot), unsigned(cmd), unsigned(inner_len), unsigned(hint));
+			log(text);
+		}
 		node_timeout(id, hint);
 		return;
 	}
