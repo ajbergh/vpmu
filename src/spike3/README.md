@@ -55,6 +55,9 @@ owner's OTP key (never stored in this repository).
 
 ## Not done (what stops a game here, in order)
 
+The full plan is in [ROADMAP.md](ROADMAP.md) (seven phases, each with its acceptance check), and
+[PROMPTS.md](PROMPTS.md) has a self-contained prompt for each phase. The list below is the short form.
+
 1. **The graphics libraries.** The game's own libgbm/libEGL/libGLESv2 are Mesa's and need a GPU driver the
    emulated machine does not have (`failed to create GBM device`). They have to be provided by the host as
    stand-in libraries, as Spike 2's are (`spike2_hle_gl.cpp`: 64-bit pointers, the GBM/KMS present path through
