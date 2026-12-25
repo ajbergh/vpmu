@@ -259,18 +259,41 @@ Kiki has this exact version (`AC_DC_REMASTERED/0.87.0`), so its profile gives th
 - **Balls and rest states**: the game reads 6 balls installed when the trough switches are closed (slot 8 inputs
   32-37, Trough 6..1, Kiki manual 15-20; `--press 8:32@0:900000,...`); they rest open in the model until the
   inventory's rest states close them (`--rest`, see below).
-- **START didn't start a game yet**: with a credit on the board, `--press 1:11` reaches the game's switch table
-  (sw_id 81 = 0) and a start-button sound plays, but no new coil rule, trough pulse or flipper rule follows
-  (`41/41` stays at 6, `41/40` at 28-29). The likeliest cause is the missing attract video holding the game in
-  its video phase; to be re-checked once the decoder is in. Not verified.
-- **After the video decoded, START still doesn't land** (re-checked): with a credit shown ("CREDITS 1/4" on the
-  LCD), `--press 1:11` (800 ms, or 2.5 s) gives no new rule, no coil pulse; the game's mode flags
-  (`0x886710` -> `0x0010`, Kiki's "ready-for-start") are set throughout, the credit is 1. Also seen: the LCD
-  shows the red attract clip and slides 17-24 s, then **black** from 24 s until Service Minus + Service Select
-  (`0:10`, `0:8`, the Guided Setup "Save & Exit" keys Kiki documents) are pressed at 19/20 s, after which the
-  attract returns (Kiki text: on first boot with no saved NVRAM the game opens Guided Setup, its Nuklear page
-  is not drawn here: the screen is black waiting for Service Select). After that exit, coin 22 s gives CREDITS 1
-  and START 26 s still does nothing - not verified, cause unknown.
+- **START didn't start a game yet**: (solved later - see below) with a credit on the board, `--press 1:11`
+  reaches the game's switch table (sw_id 81 = 0) and a start-button sound plays, but no new coil rule, trough
+  pulse or flipper rule follows (`41/41` stays at 6, `41/40` at 28-29).
+- **After the video decoded, START still didn't land - until the credit was right** (re-checked, then solved):
+  with "CREDITS 1/4" on the LCD, `--press 1:11` (800 ms, or 2.5 s) gave no new rule and no coil pulse; the
+  game's mode flags (`0x886710` -> `0x0010`, Kiki's "ready-for-start") were set throughout. The LCD shows the
+  red attract clip and slides 17-24 s, then **black** from 24 s until Service Minus + Service Select (`0:10`,
+  `0:8`, the Guided Setup "Save & Exit" keys Kiki documents) are pressed - on first boot with no saved NVRAM
+  the game opens Guided Setup (mode flags `0x0110` while the page is up: the event queue diag shows the
+  transitions), and its Nuklear page is not drawn here: the screen is black waiting for Service Select.
+  **The blocker was the coin's value**: the display is in quarter-units: one Left Coin press gives "CREDITS
+  1/4" = one quarter of the $1.00 price (its slide reads "ADD CREDITS"); Kiki's Godzilla notes say the same
+  ("a fresh `CREDITS 1/4` ... a quarter credit ... not zero-credit qualification", a game deducts 1.00).
+  With **four coins** (Left Coin `1:16` at 22, 23, 24, 25 s, 800 ms each) and a Start (`1:11` at 28 s) after
+  the Save & Exit: `mode_flags` goes `0x0110` -> `0x0010` -> **`0x0000`** (active gameplay) just after the
+  Start; the outputs decode shows **Trough (8-DR-1, manual 1) fired 13 times at level 64**, Left and Right
+  Flipper (8-DR-5, 8-DR-0) rules armed, Left and Right Slingshot rules armed; the LCD frames from the game
+  clock's 38 s show the in-game display: "BALL 1", the "BACK IN BLACK" mode start over the insert/radio
+  playfield, "PLAYER 1 00", CREDITS 0. **The trough kept firing** because the ball never leaves trough switch
+  8-SW-37 in the model (no switch feedback from coil fires yet): the ball serve is the next thing to model
+  with PinMAME.
+- **The factory-config patches** (`spike3_patches.*`, `spike3boot --patch`): Kiki's Spike 3 runtime applies
+  its profile's patch table before the guest runs, in the default "emulated valid" mode: the factory-config
+  query's call sites return valid (`MOV W0,#1`; the real config is the board's SPI chip / factory key file,
+  which an emulator lacks) and the video decoder's `get_format` BNE becomes a NOP. For AC/DC Remastered
+  0.87.0 that is Kiki's `acdc_patches` (six factory BL sites with their expected instruction words plus the
+  BNE at `0x6c4cb0`); ours checks each word and applies them (7 applied, 0 refused). The game start above
+  does not depend on them (credit was the whole cause); the game behaves the same without.
+- **`spike3boot --diag`** prints AC/DC Remastered 0.87.0's start-readiness anchors from Kiki's
+  `STARTUP_READINESS.md`: boot complete `0x45fd648`, node flags `0x4678af0` / state `0x4678b88` (they go
+  `0x11`/`1` -> `0x10`/`2` at the node init's completion), the factory bitmap through `0x467bef0`
+  (`04 00 ...`, bit 2 CHECKED), the mode flags, the event queue at `0x45fe6b0` (head/current/tail + entries,
+  `0x1c8` bytes, id/flags/next/ticks at 0/2/0xe8/0xf0), the game's switch table (sw 81 Start goes 01 -> 00
+  when pressed, sw 29 Trough 6 = 00 from `--rest`, sw 25 EOS = 00) and the derived channel-1 idle buffer
+  (`0x460d668 + 0xb0`: `...ff7ff` while Start is closed).
 - **The game's own device tables are found by structure** (`spike3_inventory.h/.cpp`,
   `spike3boot --devices`, CSV on stdout): the master table (AArch64 0x50-byte records, starting at its class-0
   "INVALID" record, which index 0 is) and the three per-class object arrays (lamp 0x28, driver 0x58, switch

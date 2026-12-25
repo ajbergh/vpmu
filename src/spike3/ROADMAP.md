@@ -36,12 +36,14 @@ the attract clip ends on AC/DC. **Phase 3 started**: the game's device tables (m
 driver and lamp object arrays) are found by structure in the live image (`spike3_inventory.*`,
 `spike3boot --devices`): AC/DC Remastered 0.87.0 85 switches / 27 drivers / 403 lamps, Transformers 1.00.0
 80 / 22 / 299, all rows identical to Kiki's `build_inventory.py` on the same ELFs; a switch's runtime number
-is its master class-1 ordinal. Measured 2026-12-25 (same run): with video playing and a credit granted, START
-still starts no game (mode flags 0x0010, switch table sees sw 81 = 0); Guided Setup's Save & Exit keys
-(Service Minus + Select) bring the attract back from the black screen. The rest-closed switches (troughs, EOS)
-come from the tables (`--rest`), switches can be set by manual number, and the coil commands (0x40
-CoilTrigger, 0x41 rule, 0x4D stop) are decoded to the manual's drivers (the boot driver test names Trough,
-Auto Plunger, the flippers and the slingshots); lamp writes are counted only.
+is its master class-1 ordinal. Measured 2026-12-25 (same run): the rest-closed switches (troughs, EOS) come
+from the tables (`--rest`), switches can be set by manual number, the coil commands (0x40 CoilTrigger, 0x41
+rule, 0x4D stop) are decoded to the manual's drivers, and **a game starts**: four coins (the display counts
+quarter credits: `CREDITS 1/4` is $0.25 of a $1.00 game) and Start after Guided Setup's Save & Exit take
+`mode_flags` 0x0110 (Guided Setup, the black page) -> 0x0010 -> 0x0000 (gameplay), the Trough (8-DR-1) fires,
+the flipper and slingshot rules arm, and the LCD shows BALL 1 / BACK IN BLACK; Kiki's factory-config patch
+table for AC/DC 0.87.0 is in `spike3_patches.*` (`--patch`, not needed for the start). Lamp writes are counted
+only; the ball serve is not modelled yet (the trough fires repeatedly).
 
 **Phase 3 started 2026-12-25 (AC/DC Remastered 0.87.0, a Kiki version)**: the title's boards now come from
 `spike3_titles.h` (the Kiki profiles' nodebus slots, checked against the `.hex` files); with AC/DC's own six
