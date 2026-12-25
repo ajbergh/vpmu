@@ -83,6 +83,7 @@ void spike3_machine::start(const config &cfg)
 	m_audio.start(cfg.log);
 	m_small.start(cfg.log);
 	m_video_libs.start(cfg.log, cfg.read_guest_file, &m_video_frames);
+	m_outputs.start(cfg.log);
 
 	// the netbridge's image: its CRC and version, as the bridge reports them
 	std::vector<uint8_t> elf, text;
@@ -248,7 +249,7 @@ int spike3_machine::apply_rest_states()
 
 std::string spike3_machine::summary() const
 {
-	std::string s = "netbridge commands:";
+	std::string s = m_outputs.summary() + "\nnetbridge commands:";
 	for (const auto &c : m_cmd_counts) {
 		char b[40];
 		std::snprintf(b, sizeof(b), " %02x/%02x x%llu", unsigned(c.first >> 8), unsigned(c.first & 0xff), (unsigned long long)c.second);

@@ -1,0 +1,51 @@
+// license:BSD-3-Clause
+
+// PinMAME Spike 3 subsystem - the node boards' output commands, decoded to the game's own devices
+//
+// The inner 0x41 frames the game sends to a board (spike3_nodes.cpp) carry its outputs: the coil
+// commands and the lamp writes. Kiki's protocol document ("Cmd 0x41", "Confirmed 0x40 long-form
+// wrapper behavior", "Confirmed 0x41 long-form CoilConfig") gives the layouts:
+//
+//   0x40  CoilTrigger, long form (11 bytes with the checksum): [cmd][driver][secondary]
+//         [kick PWM LE16][hold level][hold PWM LE16][duration LE16][checksum] (the 0x31 config is the
+//         same in wire-format notes); short form: [cmd][driver][checksum]; 0x4D releases the driver
+//   0x41  CoilConfig/rule: [cmd][driver][checksum] clears the driver's rule; longer: its configuration
+//   0x80-0xBF  SetLEDMultiple2, 0xC0-0xCF contiguous lamp writes: counted, not decoded yet
+//
+// The driver index is the board's DR number, which is the inventory's driver row for that board and
+// position: what it names (Trough, Auto Plunger, Left Flipper, ...) is the manual's number.
+
+#pragma once
+
+#include "spike3_inventory.h"
+
+#include <cstdint>
+#include <functional>
+#include <map>
+#include <set>
+#include <string>
+
+class spike3_outputs
+{
+public:
+	void start(std::function<void (const std::string &)> log);
+	// One inner frame addressed to a board: inner[0] the command, inner[len-1] its checksum
+	void frame(const spike3_inventory &inv, uint8_t slot, const uint8_t *inner, size_t len, uint64_t now_ns);
+	// "coils: Trough (8-DR-1) fired 5; rules armed: Left Flipper (8-DR-5); ..." (empty before any)
+	std::string summary() const;
+
+private:
+	struct coil
+	{
+		uint16_t manual_id = 0;
+		int node = -1, bit = 0;
+		std::string name;
+		int fires = 0, stops = 0, rules = 0, cleared = 0, level = 0, duration = 0;
+		uint64_t last_ns = 0;
+	};
+	std::map<int, coil> m_coils; // by manual id
+	std::map<uint32_t, uint64_t> m_counts; // other output commands by (cmd << 8 | slot)
+	std::set<std::string> m_noted; // what was noted once
+	std::function<void (const std::string &)> m_log;
+	coil &coil_for(const spike3_inventory &inv, uint8_t slot, uint8_t index, uint64_t now_ns);
+};
