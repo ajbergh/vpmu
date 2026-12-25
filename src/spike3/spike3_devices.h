@@ -75,6 +75,11 @@ public:
 	spike3_drm &display() { return m_drm; }
 	spike3_gl &graphics() { return m_gl; }
 	spike3_audio &audio() { return m_audio; }
+
+	// A switch of a board, by its node slot and the input's number in the board's poll (input p: byte p/8, bit p%8,
+	// 1 = open, so closed is the bit clear): the 0x11 switch poll and, for the CPU board's own inputs (slot 0, the
+	// SPI channel 0), the cabinet's buttons
+	void set_switch(uint8_t slot, uint8_t input, bool closed);
 	std::string summary() const;
 
 	// The netbridge image's CRC-32 as the bridge reports it: its .text, .rodata and .binary_info
@@ -116,6 +121,7 @@ private:
 	static void cipher(const uint8_t key[16], uint8_t slot, uint8_t len, uint8_t *buf);
 	uint8_t m_keys[32][16] = {};
 	uint32_t m_node_frames[32] = {};       // frames addressed to each board since its last GetStatus
+	uint8_t m_inputs[32][8] = {};          // each board's input image: 8 bytes, 1 = open (the board's 0x11 reply)
 	std::map<uint8_t, std::array<uint8_t, 4>> m_versions;
 
 	// ---- the CPU board's own inputs, over SPI: channel 0 (the cabinet's service buttons and coin door)

@@ -79,7 +79,15 @@ void spike3_machine::node_frame(const std::vector<uint8_t> &f, uint64_t now_ns)
 	const int payload_len = int(f.size()) - 5;
 	if (payload_len < 3) return;
 	const uint8_t slot_byte = payload[0], slot = slot_byte & 0x1f, inner_len = payload[1];
-	if (2 + int(inner_len) > payload_len || !inner_len) return;
+	if (2 + int(inner_len) > payload_len || !inner_len) {
+		if (first_time("node-badframe-" + std::to_string(payload_len) + "-" + std::to_string(payload[0]) + "-" + std::to_string(payload[1]))) {
+			char text[220];
+			int n = std::snprintf(text, sizeof(text), "node: a 0x41 frame of %d payload bytes that is not [slot][len][inner]:", payload_len);
+			for (int i = 0; i < payload_len && i < 30 && n < int(sizeof(text)) - 4; i++) n += std::snprintf(text + n, sizeof(text) - size_t(n), " %02x", payload[i]);
+			log(text);
+		}
+		return;
+	}
 	uint8_t inner[256];
 	std::memcpy(inner, payload + 2, inner_len);
 	if (slot_byte & 0x40) cipher(m_keys[slot], slot, inner_len, inner);
@@ -135,7 +143,7 @@ void spike3_machine::node_frame(const std::vector<uint8_t> &f, uint64_t now_ns)
 		const uint8_t x = inner_len == 3 ? inner[1] : 0;
 		for (int i = 0; i < 8 && i < hint - 2; i++) {
 			const unsigned r = unsigned(i) & 7u;
-			out[size_t(i)] = uint8_t(((x << r) | (x >> ((8u - r) & 7u))) ^ 0xff);
+			out[size_t(i)] = uint8_t(((x << r) | (x >> ((8u - r) & 7u))) ^ m_inputs[slot][i]);
 		}
 		node_reply(id, out);
 		return;

@@ -114,6 +114,21 @@ owner's OTP key (never stored in this repository).
   attract, so whether a real sound reaches it (the volume, a coin, a mode) is not verified. Attract sound may
   be the attract video's, which needs the video part below.
 
+### Phase 3 (started): switches, `--press` (measured 2026-12-25)
+
+- `spike3_machine::set_switch(slot, input, closed)` closes a board's switch (input p: byte p/8, bit p%8, 1 = open;
+  slot 0 is the CPU board's SPI channel 0). `spike3boot --press <slot>:<input>[@<seconds>[:<hold_ms>]]` scripts
+  it on the emulated clock. Transformers' numbers (Kiki's `machine_profile.c` 0.87.0): Start Button 1:11, Left
+  Coin 1:16, coin door interlock 0:23 (channel 0).
+- **The coin press did not register**: `--press 1:16@24,1:11@27` closes and opens the inputs as scripted, but the
+  LCD still shows CREDITS 0 at 35 s and 45 s, and the WAV is silence (so sound is still unverified in a started
+  game - the user's note is right that attract has none).
+- **Why**: in 45 s of emulated time the game's node frames (0x41) carry only inner `f0`, `f1`, `f9`, `fa`, `fc`,
+  `fe`, `ff` (and LED updates `0x86`); **no `0x11` switch poll was sent**, so the 1.00.0 build's switch read is
+  not the command the model answers (the 1.44.0 pin firmware family or this title's tables use another). The
+  netbridge summary's `41/00` count is every 0x41 frame (the frame counter keys them all under `cmd << 8`), not an
+  inner command 0x00. Finding the switch read path is the next step (phase 3).
+
 ## Not done (what stops a game here, in order)
 
 2. **Sound's remaining parts, video, GPIO and the small libraries.** libasound, volume and `--wav` are in
