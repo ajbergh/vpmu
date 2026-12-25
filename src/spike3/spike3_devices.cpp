@@ -1,0 +1,194 @@
+// license:BSD-3-Clause
+
+// PinMAME Spike 3 subsystem - the CPU board's devices: set-up and the /dev nodes. See spike3_devices.h
+// The netbridge is in spike3_netbridge.cpp, the CPU board's SPI and I2C in spike3_cpuboard.cpp.
+
+#include "spike3_devices.h"
+#include "../spike2/spike2_crypto.h"
+
+#include <algorithm>
+#include <cstdio>
+#include <cstring>
+#include <functional>
+
+namespace {
+constexpr int64_t E_NODEV = 19, E_NOTTY = 25;
+const char *const SERIAL_PATH = "/sys/firmware/devicetree/base/serial-number";
+
+// zlib's CRC-32, which the netbridge computes over its image's sections in turn
+uint32_t crc32_update(uint32_t crc, const uint8_t *p, size_t n)
+{
+	crc = ~crc;
+	for (size_t i = 0; i < n; i++) {
+		crc ^= p[i];
+		for (int k = 0; k < 8; k++) crc = (crc >> 1) ^ (0xedb88320u & (0u - (crc & 1)));
+	}
+	return ~crc;
+}
+
+void read_version(const std::vector<uint8_t> &text, uint8_t out[3])
+{
+	unsigned a = 0, b = 0, c = 0;
+	const std::string s(text.begin(), text.end());
+	if (std::sscanf(s.c_str(), "%u.%u.%u", &a, &b, &c) == 3) { out[0] = uint8_t(a); out[1] = uint8_t(b); out[2] = uint8_t(c); }
+}
+} // anonymous namespace
+
+uint32_t spike3_machine::netbridge_crc(const std::vector<uint8_t> &elf)
+{
+	if (elf.size() < 0x40 || std::memcmp(elf.data(), "\x7f" "ELF", 4) || elf[4] != 1) return 0;
+	auto u16 = [&](size_t o) { uint16_t v = 0; if (o + 2 <= elf.size()) std::memcpy(&v, &elf[o], 2); return v; };
+	auto u32 = [&](size_t o) { uint32_t v = 0; if (o + 4 <= elf.size()) std::memcpy(&v, &elf[o], 4); return v; };
+	const uint32_t shoff = u32(32);
+	const uint16_t shentsize = u16(46), shnum = u16(48), shstr = u16(50);
+	if (!shoff || !shnum || shstr >= shnum) return 0;
+	const uint32_t names = u32(shoff + size_t(shstr) * shentsize + 16);
+	uint32_t crc = 0;
+	for (const char *want : { ".text", ".rodata", ".binary_info" }) {
+		for (uint16_t i = 0; i < shnum; i++) {
+			const size_t sh = shoff + size_t(i) * shentsize;
+			const uint32_t name = u32(sh);
+			if (names + name >= elf.size() || std::strcmp(reinterpret_cast<const char *>(&elf[names + name]), want) != 0) continue;
+			const uint32_t off = u32(sh + 16), size = u32(sh + 20);
+			if (u32(sh + 4) != 8 && size_t(off) + size <= elf.size()) crc = crc32_update(crc, &elf[off], size);
+			break;
+		}
+	}
+	return crc;
+}
+
+void spike3_machine::start(const config &cfg)
+{
+	m_cfg = cfg;
+	m_rx.clear();
+	m_tx.clear();
+	m_blocked.clear();
+	m_enum_cursor = 0;
+	m_cmd_counts.clear();
+	m_logged.clear();
+	m_versions.clear();
+	m_spi_transfers = 0;
+	m_cmd27 = 0;
+	m_backbox_percent = 100;
+	std::memset(m_keys, 0, sizeof(m_keys));
+	m_drm.start(cfg.display_width, cfg.display_height, 60);
+
+	// the netbridge's image: its CRC and version, as the bridge reports them
+	std::vector<uint8_t> elf, text;
+	m_netbridge_crc = 0;
+	std::memset(m_netbridge_version, 0, sizeof(m_netbridge_version));
+	std::memset(m_powerdist_version, 0, sizeof(m_powerdist_version));
+	m_powerdist_known = false;
+	if (m_cfg.read_file && m_cfg.read_file("spike3/netbridge/netbridge.elf", elf)) m_netbridge_crc = netbridge_crc(elf);
+	if (m_cfg.read_file && m_cfg.read_file("spike3/netbridge/version.txt", text)) read_version(text, m_netbridge_version);
+	// the power distribution board's firmware: its version, and whether the image is one the bridge
+	// reports a programmed checksum for (0.95.0's, by its SHA-256)
+	if (m_cfg.read_file && m_cfg.read_file("spike3/powerdist/version.txt", text)) read_version(text, m_powerdist_version);
+	if (m_cfg.read_file && m_cfg.read_file("spike3/powerdist/powerdist_ext.hex", text)) {
+		uint8_t digest[32];
+		spike2_crypto::sha256(text.data(), text.size(), digest);
+		static const char *const KNOWN = "f8eb96998a32ff86008663f7f07f2df76c32a9c86200f690c215dc36917391a9";
+		char got[65];
+		for (int i = 0; i < 32; i++) std::snprintf(got + 2 * i, 3, "%02x", digest[i]);
+		m_powerdist_known = std::strcmp(got, KNOWN) == 0 && m_powerdist_version[0] == 0 && m_powerdist_version[1] == 95;
+	}
+	char crc[16];
+	std::snprintf(crc, sizeof(crc), "0x%08x", m_netbridge_crc);
+	log("bridge: netbridge " + std::to_string(m_netbridge_version[0]) + "." + std::to_string(m_netbridge_version[1]) + "." +
+		std::to_string(m_netbridge_version[2]) + " crc " + crc + ", power board " + std::to_string(m_powerdist_version[0]) + "." +
+		std::to_string(m_powerdist_version[1]) + "." + std::to_string(m_powerdist_version[2]) + (m_powerdist_known ? " (a known image)" : ""));
+
+	// I2C: the EEPROMs, 32 KiB each, blank as on a new board
+	m_eeproms.clear();
+	for (uint16_t slave : { uint16_t(0x50), uint16_t(0x57) }) {
+		eeprom e;
+		e.slave = slave;
+		e.data.assign(32 * 1024, 0xff);
+		m_eeproms.push_back(std::move(e));
+	}
+	m_registers.clear();
+	m_register_pointer.clear();
+	m_i2c_slave = 0;
+}
+
+void spike3_machine::configure(spike3_linux::config &cfg)
+{
+	cfg.devices = this;
+	// what the game reads of the board's identity (a NUL-terminated string)
+	static const char serial[] = "10000000c0ffee00";
+	cfg.files.push_back({ SERIAL_PATH, reinterpret_cast<const uint8_t *>(serial), sizeof(serial), nullptr });
+}
+
+bool spike3_machine::first_time(const std::string &what)
+{
+	return m_logged.insert(uint32_t(std::hash<std::string>()(what))).second;
+}
+
+// ---------------------------------------------------------------- /dev
+
+bool spike3_machine::claims(const std::string &path) const
+{
+	return path == "/dev/ttyAMA5" || path == "/dev/spidev4.0" || path == "/dev/i2c-10" || path == "/dev/dri/card1";
+}
+
+// the machine has one DRM card the game drives (card1); the others it probes are not there
+bool spike3_machine::absent(const std::string &path) const
+{
+	return path == "/dev/dri/card0" || path == "/dev/dri/renderD128" || path.rfind("/dev/input/", 0) == 0;
+}
+
+void spike3_machine::opened(const std::string &path)
+{
+	if (path == "/dev/ttyAMA5") { m_rx.clear(); m_tx.clear(); announce(); }
+	if (path == "/dev/i2c-10") m_i2c_slave = 0;
+}
+
+bool spike3_machine::readable(const std::string &path, uint64_t now_ns) const
+{
+	(void)now_ns;
+	return path == "/dev/ttyAMA5" && !m_tx.empty();
+}
+
+int64_t spike3_machine::read(const std::string &path, uint8_t *dst, uint64_t len, uint64_t now_ns)
+{
+	(void)now_ns;
+	if (path == "/dev/ttyAMA5") {
+		if (m_tx.empty()) return EMPTY; // a quiet port with VMIN/VTIME 0: nothing, and the read is over
+		const size_t n = std::min<size_t>(size_t(len), m_tx.size());
+		for (size_t i = 0; i < n; i++) { dst[i] = m_tx.front(); m_tx.pop_front(); }
+		return int64_t(n);
+	}
+	if (path == "/dev/i2c-10") return i2c_read(m_i2c_slave, dst, uint32_t(len));
+	return -E_NODEV;
+}
+
+int64_t spike3_machine::write(const std::string &path, const uint8_t *src, uint64_t len, uint64_t now_ns)
+{
+	if (path == "/dev/ttyAMA5") { bridge_write(src, len, now_ns); return int64_t(len); }
+	if (path == "/dev/i2c-10") return i2c_write(m_i2c_slave, src, uint32_t(len));
+	return -E_NODEV;
+}
+
+int64_t spike3_machine::ioctl(const std::string &path, uint32_t req, uint64_t arg, uint64_t now_ns, std::string &note)
+{
+	if (path == "/dev/dri/card1") return m_drm.ioctl(req, arg, now_ns, note);
+	if (path == "/dev/spidev4.0") return spi_ioctl(req, arg, note);
+	if (path == "/dev/i2c-10") return i2c_ioctl(req, arg, now_ns, note);
+	return -E_NOTTY;
+}
+
+uint64_t spike3_machine::memory(const std::string &path, uint64_t offset, uint64_t len)
+{
+	return path == "/dev/dri/card1" ? m_drm.memory(offset, len) : 0;
+}
+
+std::string spike3_machine::summary() const
+{
+	std::string s = "netbridge commands:";
+	for (const auto &c : m_cmd_counts) {
+		char b[40];
+		std::snprintf(b, sizeof(b), " %02x/%02x x%llu", unsigned(c.first >> 8), unsigned(c.first & 0xff), (unsigned long long)c.second);
+		s += b;
+	}
+	return s;
+}

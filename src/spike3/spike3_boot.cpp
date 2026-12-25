@@ -9,10 +9,12 @@
 // asked of the machine's devices.
 
 #include "spike3_cpu.h"
+#include "spike3_devices.h"
 #include "spike3_linux.h"
 #include "spike3_memory.h"
 
 #include <chrono>
+#include <filesystem>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -21,15 +23,19 @@
 
 namespace {
 
-// The devices as they are so far: none answers, and every /dev node the game opens is listed
-class bring_up_devices final : public spike3_devices
+std::vector<uint8_t> read_host_file(const std::string &path)
 {
-public:
-	std::map<std::string, uint64_t> opened_count;
-	bool claims(const std::string &path) const override { (void)path; return false; }
-	bool absent(const std::string &path) const override { (void)path; return false; }
-	void opened(const std::string &path) override { opened_count[path]++; }
-};
+	std::vector<uint8_t> out;
+	if (FILE *f = std::fopen(path.c_str(), "rb")) {
+		std::fseek(f, 0, SEEK_END);
+		const long n = std::ftell(f);
+		std::fseek(f, 0, SEEK_SET);
+		out.resize(size_t(n > 0 ? n : 0));
+		if (n > 0 && std::fread(out.data(), 1, out.size(), f) != out.size()) out.clear();
+		std::fclose(f);
+	}
+	return out;
+}
 
 } // namespace
 
@@ -56,7 +62,26 @@ int main(int argc, char **argv)
 	if (!mem.ok()) { std::fprintf(stderr, "the host would not reserve the guest's address space\n"); return 1; }
 	spike3_cpu cpu(mem);
 	spike3_linux os(cpu, mem);
-	bring_up_devices devices;
+	spike3_machine machine(mem);
+
+	// the title's folder on the host, for the node firmware, the bridge's and the power board's images
+	const std::string game_dir = root + "/games/" + game.substr(game.find("/games/") == 0 ? 7 : 0, game.rfind('/') - (game.find("/games/") == 0 ? 7 : 0));
+	spike3_machine::config mcfg;
+	mcfg.log = [](const std::string &line) { std::fprintf(stderr, "[spike3] %s\n", line.c_str()); };
+	mcfg.read_file = [&](const std::string &name, std::vector<uint8_t> &out) { out = read_host_file(game_dir + "/" + name); return !out.empty(); };
+	mcfg.list_game_files = [&]() {
+		std::vector<std::string> names;
+		std::error_code ec;
+		for (const auto &e : std::filesystem::directory_iterator(game_dir, ec)) names.push_back(e.path().filename().string());
+		return names;
+	};
+	// Transformers' boards (slot, chip, firmware family): the cabinet and the two playfield boards
+	mcfg.boards = {
+		{ 1, 0x042D502B, "pinnode", "LPC1112_101", false, false },
+		{ 8, 0x042D502B, "pinnode", "LPC1112_101", false, false },
+		{ 9, 0x042D502B, "pinnode", "LPC1112_101", false, false },
+	};
+	machine.start(mcfg);
 
 	spike3_linux::config cfg;
 	cfg.root = root;
@@ -74,7 +99,7 @@ int main(int argc, char **argv)
 	cfg.directories = { "/tmp", "/run", "/dev/shm", "/data", "/connectivity", "/var/tmp", "/tmp/kiki/home" };
 	cfg.trace = trace;
 	cfg.trace_hle = trace_hle;
-	cfg.devices = &devices;
+	machine.configure(cfg);
 	cfg.log = [](const std::string &line) { std::fprintf(stderr, "[spike3] %s\n", line.c_str()); };
 
 	std::string error;
@@ -94,6 +119,6 @@ int main(int argc, char **argv)
 		double(total) / double(cfg.clock_hz), wall, (unsigned long long)os.syscall_count());
 	std::fprintf(stderr, "%s\n", os.thread_summary().c_str());
 	std::fprintf(stderr, "%s\n", os.device_summary().c_str());
-	for (const auto &d : devices.opened_count) std::fprintf(stderr, "device %s opened %llu\n", d.first.c_str(), (unsigned long long)d.second);
+	std::fprintf(stderr, "%s\n", machine.summary().c_str());
 	return os.state() == spike3_linux::status::running ? 0 : 1;
 }

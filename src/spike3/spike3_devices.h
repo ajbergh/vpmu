@@ -1,0 +1,128 @@
+// license:BSD-3-Clause
+
+// PinMAME Spike 3 subsystem - the CPU board's devices, as the game reaches them through /dev
+//
+// Spike 3's CPU board (a Raspberry Pi CM4 class module) differs from Spike 2's i.MX6 in how the game
+// reaches the machine:
+//
+//   /dev/ttyAMA5     the netbridge: an RP2040 on the CPU board that frames every request as
+//                    STX cmd id payload checksum ETX (0x1b escapes 02, 03 and 1b with bit 7 set).
+//                    The game's own commands (power distribution, the backbox's brightness, the LCD
+//                    backlight, the LED strips) are answered or taken here; everything for a node
+//                    board is command 0x41, whose inner command goes through a per-slot XOR cipher
+//   /dev/spidev4.0   the cabinet's own inputs (channel 0), polled as eight bytes
+//   /dev/i2c-10      the EEPROMs (0x57 holds the settings), the amplifier (TAS5711 at 0x1b)
+//   /dev/dri/card1   the LCD, by KMS (spike3_drm)
+//
+// The node boards are the same family as Spike 2's (the same firmware images, the same chips): what
+// the netbridge says of them is the board's own reply to GetVersion (0xfe), the key fetches (0xfc,
+// 0xfd, 0xf9), the switch poll (0x11) and the rest. Each board reports the version of the firmware
+// image the game holds for its kind and chip - read here from the title's own .hex files.
+//
+// Bring-up stage: what the game's traffic shows it needs is modelled; the rest is logged once.
+
+#pragma once
+
+#include "spike3_drm.h"
+#include "spike3_linux.h"
+
+#include <array>
+#include <cstdint>
+#include <deque>
+#include <functional>
+#include <map>
+#include <set>
+#include <string>
+#include <vector>
+
+class spike3_machine : public spike3_devices
+{
+public:
+	// A node board a title has: its bus address, the chip it runs, and the firmware family its image
+	// is named for ("pinnode", "coil4node", "ws2812node")
+	struct board { uint8_t slot = 0; uint32_t chip = 0; std::string firmware; std::string chip_token; bool optional = false; bool qr = false; };
+
+	struct config
+	{
+		std::function<void (const std::string &)> log;
+		// The title's folder (/games/<game>): its node firmware, the netbridge and the power board's
+		// images, by name relative to it, whole
+		std::function<bool (const std::string &, std::vector<uint8_t> &)> read_file;
+		std::function<std::vector<std::string> ()> list_game_files;
+		std::vector<board> boards;
+		uint32_t display_width = 1920, display_height = 1080;
+	};
+
+	explicit spike3_machine(spike3_memory &mem) : m_mem(mem), m_drm(mem) {}
+
+	void start(const config &cfg);
+	// The libraries the host stands in for, and what the program needs beside its files
+	void configure(spike3_linux::config &cfg);
+
+	// spike3_devices
+	bool claims(const std::string &path) const override;
+	bool absent(const std::string &path) const override;
+	void opened(const std::string &path) override;
+	int64_t read(const std::string &path, uint8_t *dst, uint64_t len, uint64_t now_ns) override;
+	int64_t write(const std::string &path, const uint8_t *src, uint64_t len, uint64_t now_ns) override;
+	int64_t ioctl(const std::string &path, uint32_t req, uint64_t arg, uint64_t now_ns, std::string &note) override;
+	bool readable(const std::string &path, uint64_t now_ns) const override;
+	uint64_t memory(const std::string &path, uint64_t offset, uint64_t len) override;
+
+	spike3_drm &display() { return m_drm; }
+	std::string summary() const;
+
+	// The netbridge image's CRC-32 as the bridge reports it: its .text, .rodata and .binary_info
+	// sections chained (0 when the image is not an ELF with them)
+	static uint32_t netbridge_crc(const std::vector<uint8_t> &elf);
+
+private:
+	spike3_memory &m_mem;
+	spike3_drm m_drm;
+	config m_cfg;
+
+	// ---- the netbridge
+	std::vector<uint8_t> m_rx;             // bytes the game wrote, not yet a whole frame
+	std::deque<uint8_t> m_tx;              // bytes the game has yet to read
+	uint32_t m_netbridge_crc = 0;
+	uint8_t m_netbridge_version[3] = {}, m_powerdist_version[3] = {};
+	bool m_powerdist_known = false;
+	uint8_t m_backbox_percent = 100;
+	uint32_t m_cmd27 = 0;
+	std::set<uint8_t> m_blocked;           // slots the game has taken off enumeration (0xf0 0x20)
+	size_t m_enum_cursor = 0;
+	std::map<uint32_t, uint64_t> m_cmd_counts;   // (cmd << 8 | inner) -> frames
+	std::set<uint32_t> m_logged;
+	bool first_time(const std::string &what);
+	void log(const std::string &line) const { if (m_cfg.log) m_cfg.log(line); }
+
+	void bridge_write(const uint8_t *src, uint64_t len, uint64_t now_ns);
+	void announce();
+	static uint8_t checksum(const uint8_t *p, size_t n);
+	void frame(const std::vector<uint8_t> &logical, uint64_t now_ns);
+	void reply(uint8_t cmd, uint8_t id, const std::vector<uint8_t> &payload);
+	void node_frame(const std::vector<uint8_t> &logical, uint64_t now_ns);
+	void node_reply(uint8_t id, std::vector<uint8_t> inner);   // the inner bytes, checked, in a 0x41 frame
+	void node_timeout(uint8_t id, uint8_t hint);
+	const board *board_at(uint8_t slot) const;
+	bool version_of(const board &b, uint8_t v[4]);
+	static void cipher(const uint8_t key[16], uint8_t slot, uint8_t len, uint8_t *buf);
+	uint8_t m_keys[32][16] = {};
+	std::map<uint8_t, std::array<uint8_t, 4>> m_versions;
+
+	// ---- the CPU board's own inputs, over SPI: channel 0 (the cabinet's service buttons and coin door)
+	uint8_t m_spi_idle[8] = { 0x00, 0xff, 0x7f, 0xff, 0xff, 0xff, 0xff, 0xff };
+	uint64_t m_spi_transfers = 0;
+	int64_t spi_ioctl(uint32_t req, uint64_t arg, std::string &note);
+
+	// ---- the EEPROMs and the amplifier, over I2C
+	struct eeprom { uint16_t slave = 0; std::vector<uint8_t> data; uint32_t pointer = 0; };
+	std::vector<eeprom> m_eeproms;
+	std::map<uint16_t, std::map<uint8_t, uint8_t>> m_registers;   // a chip's 8-bit registers
+	std::map<uint16_t, uint8_t> m_register_pointer;
+	uint16_t m_i2c_slave = 0;
+	int64_t i2c_ioctl(uint32_t req, uint64_t arg, uint64_t now_ns, std::string &note);
+	int64_t i2c_write(uint16_t slave, const uint8_t *p, uint32_t n);
+	int64_t i2c_read(uint16_t slave, uint8_t *p, uint32_t n);
+	eeprom *find_eeprom(uint16_t slave);
+};

@@ -18,9 +18,14 @@ set(_PINMAME_SPIKE3_LIST_DIR ${CMAKE_CURRENT_LIST_DIR})
 
 set(_PINMAME_SPIKE3_SOURCES
    src/spike3/spike3_cpu.cpp
+   src/spike3/spike3_cpuboard.cpp
+   src/spike3/spike3_devices.cpp
+   src/spike3/spike3_drm.cpp
    src/spike3/spike3_hle.cpp
    src/spike3/spike3_linux.cpp
    src/spike3/spike3_memory.cpp
+   src/spike3/spike3_netbridge.cpp
+   src/spike3/spike3_nodes.cpp
    src/spike3/spike3_vfs.cpp
 )
 
@@ -54,7 +59,9 @@ function(_pinmame_spike3_add_libraries reference_target)
    endif()
 
    # the standalone bring-up harness: a program of its own, built on request (target spike3boot)
-   add_executable(spike3boot EXCLUDE_FROM_ALL ${_PINMAME_SPIKE3_LIST_DIR}/../src/spike3/spike3_boot.cpp $<TARGET_OBJECTS:spike3>)
+   # (SHA-256 is Spike 2's: the plugin's library has it from there, the harness compiles it itself)
+   add_executable(spike3boot EXCLUDE_FROM_ALL ${_PINMAME_SPIKE3_LIST_DIR}/../src/spike3/spike3_boot.cpp
+      ${_PINMAME_SPIKE3_LIST_DIR}/../src/spike2/spike2_crypto.cpp $<TARGET_OBJECTS:spike3>)
    target_include_directories(spike3boot BEFORE PRIVATE ${_PINMAME_SPIKE3_LIST_DIR}/../src/spike3)
    target_link_libraries(spike3boot PRIVATE dynarmic)
    set_target_properties(spike3boot PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
