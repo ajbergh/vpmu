@@ -73,7 +73,6 @@ void spike3_machine::node_reply(uint8_t id, std::vector<uint8_t> inner)
 
 void spike3_machine::node_frame(const std::vector<uint8_t> &f, uint64_t now_ns)
 {
-	(void)now_ns;
 	const uint8_t id = f[2];
 	const uint8_t *payload = f.data() + 3;
 	const int payload_len = int(f.size()) - 5;
@@ -96,6 +95,8 @@ void spike3_machine::node_frame(const std::vector<uint8_t> &f, uint64_t now_ns)
 	const bool has_hint = hint_at < payload_len;
 	const uint8_t hint = has_hint ? payload[hint_at] : 0;
 	m_cmd_counts[(uint32_t(0x41) << 8) | cmd]++;
+	// the board's outputs (coils, rules, lamps) are the machine's to decode to its own devices
+	if (cmd == 0x40 || cmd == 0x41 || cmd == 0x4d || (cmd >= 0x80 && cmd <= 0xcf)) m_outputs.frame(m_inventory, slot, inner, inner_len, now_ns);
 	const board *b = board_at(slot);
 	if (first_time("node-seen-" + std::to_string(slot) + "-" + std::to_string(cmd) + "-" + std::to_string(inner_len) + "-" + std::to_string(hint))) {
 		char text[160];

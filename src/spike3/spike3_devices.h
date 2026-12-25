@@ -31,6 +31,7 @@
 #include "spike3_hle_video.h"
 #include "spike3_inventory.h"
 #include "spike3_linux.h"
+#include "spike3_outputs.h"
 
 #include <array>
 #include <cstdint>
@@ -113,6 +114,7 @@ private:
 	spike3_video_frames m_video_frames;
 	spike3_video_libs m_video_libs;
 	spike3_inventory m_inventory;
+	spike3_outputs m_outputs;
 	config m_cfg;
 
 	// ---- the netbridge

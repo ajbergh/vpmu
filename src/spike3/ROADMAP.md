@@ -38,7 +38,10 @@ driver and lamp object arrays) are found by structure in the live image (`spike3
 80 / 22 / 299, all rows identical to Kiki's `build_inventory.py` on the same ELFs; a switch's runtime number
 is its master class-1 ordinal. Measured 2026-12-25 (same run): with video playing and a credit granted, START
 still starts no game (mode flags 0x0010, switch table sees sw 81 = 0); Guided Setup's Save & Exit keys
-(Service Minus + Select) bring the attract back from the black screen.
+(Service Minus + Select) bring the attract back from the black screen. The rest-closed switches (troughs, EOS)
+come from the tables (`--rest`), switches can be set by manual number, and the coil commands (0x40
+CoilTrigger, 0x41 rule, 0x4D stop) are decoded to the manual's drivers (the boot driver test names Trough,
+Auto Plunger, the flippers and the slingshots); lamp writes are counted only.
 
 **Phase 3 started 2026-12-25 (AC/DC Remastered 0.87.0, a Kiki version)**: the title's boards now come from
 `spike3_titles.h` (the Kiki profiles' nodebus slots, checked against the `.hex` files); with AC/DC's own six

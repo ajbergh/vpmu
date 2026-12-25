@@ -286,6 +286,16 @@ Kiki has this exact version (`AC_DC_REMASTERED/0.87.0`), so its profile gives th
   identical. The finder also scans the program image to its data end (`spike3_linux::program_end()`, all
   PT_LOADs: `m_text_hi` had only the executable ones, which missed the tables), by page through the host
   pointer.
+- **The coil outputs are decoded to the manual's numbers** (`spike3_outputs.*`): each inner 0x41 frame to a
+  board with a coil command is decoded with the layout Kiki's protocol document gives for the 0x40
+  CoilTrigger (long form `[cmd][driver][secondary][kick LE16][hold level][hold PWM LE16][duration LE16]`,
+  short form `[cmd][driver]`, 0x4D release) and the 0x41 CoilConfig/rule (a rule, or a clear when only its
+  driver index came); the driver index is the board's DR number, which the inventory names. Measured
+  2026-12-25 (20 s run with `--rest`): the boot driver test's pulses come out as Trough (8-DR-1, manual 1),
+  Auto Plunger (8-DR-4, manual 2), Left Flipper (8-DR-5, manual 3), Right Flipper (8-DR-0, manual 4), Left
+  Slingshot (8-DR-3, manual 5) and Right Slingshot (8-DR-2, manual 6), each fired once (the slingshots' rules
+  then cleared), Shaker Motor (1-DR-0) among them; the lamp writes (0x80-0xcf) are counted by slot, not yet
+  decoded to lamp numbers (SetLEDMultiple2's selection grammar is not implemented).
 - **The rest states come from those tables** (`spike3boot --rest`): `spike3_machine::apply_rest_states()` closes
   the switches whose names are the trough's ball positions ("Trough " and not "Trough Jam") or a flipper's
   end-of-stroke ("... EOS"). On AC/DC 0.87.0 that is 10 switches: Left/Right Flipper EOS (8-SW-16/31), Trough
