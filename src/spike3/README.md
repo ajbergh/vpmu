@@ -318,7 +318,13 @@ Kiki has this exact version (`AC_DC_REMASTERED/0.87.0`), so its profile gives th
   2026-12-25 (20 s run with `--rest`): the boot driver test's pulses come out as Trough (8-DR-1, manual 1),
   Auto Plunger (8-DR-4, manual 2), Left Flipper (8-DR-5, manual 3), Right Flipper (8-DR-0, manual 4), Left
   Slingshot (8-DR-3, manual 5) and Right Slingshot (8-DR-2, manual 6), each fired once (the slingshots' rules
-  then cleared), Shaker Motor (1-DR-0) among them.
+  then cleared), Shaker Motor (1-DR-0) among them. The 0x41 rule frames are decoded to their fields as Kiki's
+  `configure_reflex_driver` reads the 47/48-byte form (`payload[1]` pulse level, `[2..3]` pulse ticks of a
+  1 kHz node, `[4]` hold level, `[23]` the local reflex switch in the low six bits with `0x40` its closed
+  polarity, `[26]` the end-of-stroke contact; a one-byte payload clears the rule): measured in the started
+  game, Left Flipper (8-DR-5) rule sw 25 closed (8-SW-25, the button), pulse 255 for 40 ms, hold 30, EOS 16
+  (8-SW-16); Right Flipper (8-DR-0) sw 24 closed, pulse 232, 40 ms, hold 30, EOS 31; Left/Right Slingshot
+  (8-DR-3/-2) sw 30/29 closed, pulse 255, 64 ms, hold 0.
 - **The lamp outputs are decoded to the manual's lamps too** (`spike3_outputs.*`): inner 0x80-0xBF
   SetLEDMultiple2 through the grammar of Kiki's `nodebus_lamp_command.c` (the pin nodes' LPC1313 parser: 96
   channels = 12 groups of 8, the 1.43 image's strict embedded-bank form): a single index, an explicit list

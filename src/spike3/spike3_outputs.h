@@ -44,6 +44,11 @@ private:
 		int node = -1, bit = 0;
 		std::string name;
 		int fires = 0, stops = 0, rules = 0, cleared = 0, level = 0, duration = 0;
+		// the last CoilConfig's fields (Kiki's nodebus_output.c configure_reflex_driver: the 47/48-byte
+		// form): the local reflex switch, its polarity, the pulse level and length (ticks of a 1 kHz
+		// node), the hold level and the end-of-stroke reference
+		int rule_primary = -1, rule_secondary = -1, rule_pulse_level = 0, rule_pulse_ticks = 0, rule_hold_level = 0;
+		bool rule_primary_closed = false;
 		uint64_t last_ns = 0;
 	};
 	struct lamp
