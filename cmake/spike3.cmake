@@ -32,6 +32,7 @@ set(_PINMAME_SPIKE3_SOURCES
    src/spike3/spike3_hle_gl_image.cpp
    src/spike3/spike3_hle_gl_objects.cpp
    src/spike3/spike3_hle_gl_query.cpp
+   src/spike3/spike3_hle_libs.cpp
    src/spike3/spike3_linux.cpp
    src/spike3/spike3_memory.cpp
    src/spike3/spike3_netbridge.cpp

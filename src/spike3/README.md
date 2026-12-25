@@ -112,7 +112,37 @@ owner's OTP key (never stored in this repository).
   is RIFF/WAVE, 2 channels, 44100 Hz, 16 bits. ALSA's "Unknown PCM default" and `snd_*` errors are gone from
   stderr. **The samples are silence** (peak 0 for 75 s): the game writes zeros to the PCM during boot and
   attract, so whether a real sound reaches it (the volume, a coin, a mode) is not verified. Attract sound may
-  be the attract video's, which needs the video part below.
+  be the attract video's, which needs the video part below. (Real sound was measured later on AC/DC
+  Remastered: see its section - non-zero peaks up to 26407.)
+
+### Phase 2: the small libraries (measured 2026-12-25, Windows x64)
+
+`spike3_hle_libs.*`: stand-ins of the same kind, put at `/usr/lib64` under the sonames the dynamic linker finds
+the card's at (`/usr/lib`), plus empty ones where the card's copies would otherwise load against them.
+
+- **libglib-2.0.so.0** (7 imports + the stand-in's own `__spike3_thread_start`): `g_thread_new` starts a guest
+  thread through the program's own glibc `pthread_create` (found by `spike3_hle::guest_function`, its start
+  routine is the stand-in's `__spike3_thread_start` stub, which calls the GThreadFunc and records its value);
+  `g_thread_join` waits for it in emulated time, `g_thread_exit` ends it with its value; `g_main_loop_run`
+  waits for `g_main_loop_quit` in emulated time (10 ms slices), `g_main_loop_unref` drops it. The card's
+  libgobject-2.0 is an empty stand-in. Not seen called in the first 14 s of AC/DC's boot or Transformers' 16 s
+  (the imports are there for code not yet reached).
+- **libgstreamer-1.0.so.0** (2): `gst_init_check` → 1 (TRUE), `gst_deinit` → 0; the card's gstapp/gstvideo/
+  gstbase/gstallocators are empty stand-ins.
+- **libgpiod.so.2** (8): AC/DC's boot opens `gpiochip1`, gets lines 3 and 7 (consumer names `ant1`, `ant2`),
+  requests both as outputs (default low), sets line 3 high, releases both and closes the chip - accepted, the
+  calls succeed (nothing is wired to the lines). Transformers does the same.
+- **libnl-3.so.200** (23) and **libnl-genl-3.so.200** (6), symbol version `libnl_3`: the sockets fail cleanly
+  (`genl_connect` → -ECONNREFUSED, `genl_ctrl_resolve` → -ENOENT); the netlink helpers answer without crashing.
+  Not seen called in the first 14 s of AC/DC (the card's own libnl had opened an AF_NETLINK socket refused at
+  boot in the earlier runs; the game carries on either way).
+- **libcurl.so.4** (9): `curl_easy_init`/`curl_global_init` succeed, `curl_easy_perform` →
+  `CURLE_COULDNT_CONNECT` (7): the game's Insider Connected calls fail at once and it carries on.
+- **popen/system** (decided: refused): `clone(0x4111)` returns ENOSYS ("fork refused") and `execve` ENOSYS; at
+  9.8 s the game tries five forks (its `xdg-user-dir`/`mkdir`/`rm -r` probes) and carries on - no stand-in added.
+- **Measured**: AC/DC Remastered 0.87.0 still boots to attract with the small libraries in (1174 flips in 22 s,
+  the coin still gives CREDITS 1/4 at 24.9 s), Transformers 1.00.0 still draws (600 flips by 20 s); no unknown
+  system call. **Still open: the libav* libraries (the clips) - see below.**
 
 ### Phase 3 (started): switches, `--press` (measured 2026-12-25)
 

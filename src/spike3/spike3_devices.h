@@ -26,6 +26,7 @@
 #include "spike3_drm.h"
 #include "spike3_hle_audio.h"
 #include "spike3_hle_gl.h"
+#include "spike3_hle_libs.h"
 #include "spike3_linux.h"
 
 #include <array>
@@ -91,6 +92,7 @@ private:
 	spike3_drm m_drm;
 	spike3_gl m_gl;
 	spike3_audio m_audio;
+	spike3_small_libs m_small;
 	config m_cfg;
 
 	// ---- the netbridge

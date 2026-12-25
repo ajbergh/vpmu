@@ -22,8 +22,11 @@ emulated time with no stop, 57 flips a second of emulated time; the live speed i
 "30 frames a second" is met in emulated time only, which phase 7 revisits.
 
 **Phase 2 started 2026-12-25**: libasound provided by the host (the 18 `snd_pcm_*`, stereo S16 44.1 kHz paced in
-emulated time, the TAS5711 amplifier gain, `--wav`); measured 39.2 s of sound in 40 s of emulated time, but the
-samples are silence during boot/attract (Transformers). Video, GPIO, the small libraries and popen remain.
+emulated time, the TAS5711 amplifier gain, `--wav`); the small libraries are in too (`spike3_hle_libs.*`:
+libglib's threads and main loop through the program's pthread_create, GStreamer's two calls, libgpiod's
+gpiochip1 lines 3/7 accepted, libnl and libcurl failing cleanly with no network, popen/system refused and the
+game coping; empty satellites for gobject and gst-*). Video (libavcodec/libavformat/libavutil: the HEVC/H.264
+clips) remains - AC/DC's LCD turns black when its attract clip cannot be decoded.
 
 **Phase 3 started 2026-12-25 (AC/DC Remastered 0.87.0, a Kiki version)**: the title's boards now come from
 `spike3_titles.h` (the Kiki profiles' nodebus slots, checked against the `.hex` files); with AC/DC's own six
