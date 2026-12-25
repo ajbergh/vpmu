@@ -211,6 +211,11 @@ void spike3_machine::set_switch(uint8_t slot, uint8_t input, bool closed)
 	else m_inputs[slot][input / 8] |= uint8_t(1u << (input % 8));
 }
 
+spike3_inventory spike3_machine::find_devices(uint64_t image_end)
+{
+	return spike3_find_inventory(m_mem, spike3_memory::PROGRAM_BASE, image_end);
+}
+
 std::string spike3_machine::summary() const
 {
 	std::string s = "netbridge commands:";

@@ -94,7 +94,7 @@ int main(int argc, char **argv)
 {
 	std::string root, game, hostname = "000000", gl_dir, frames, wav, press_text;
 	double seconds = 10, frame_ms = 1000;
-	bool trace = false, trace_hle = false;
+	bool trace = false, trace_hle = false, devices = false;
 	for (int i = 1; i < argc; i++) {
 		const std::string a = argv[i];
 		auto next = [&]() -> std::string { return i + 1 < argc ? argv[++i] : std::string(); };
@@ -109,6 +109,7 @@ int main(int argc, char **argv)
 		else if (a == "--press") press_text = next();
 		else if (a == "--trace") trace = true;
 		else if (a == "--trace-hle") trace_hle = true;
+		else if (a == "--devices") devices = true;
 		else { std::fprintf(stderr, "unknown option %s\n", a.c_str()); return 2; }
 	}
 	if (root.empty()) { std::fprintf(stderr, "spike3boot --root <dir> [--game <guest path>] [--seconds N] [--trace] [--trace-hle]\n"); return 2; }
@@ -217,6 +218,22 @@ int main(int argc, char **argv)
 			double(machine.audio().frames_written()) / double(machine.audio().rate()), machine.audio().amplifier_text().c_str(),
 			ok ? ("saved as " + wav).c_str() : "the WAV could not be written");
 		(void)rest;
+	}
+	if (devices) {
+		// the game's own device tables (its switches, drivers, lamps), by structure: a CSV on stdout,
+		// kind,manual,name,node,bit,group,pos,type,sw_id,master_index
+		const spike3_inventory inv = machine.find_devices(os.program_end());
+		std::printf("kind,manual,name,node,bit,group,pos,type,sw_id,master_index\n");
+		for (const auto *list : { &inv.switches, &inv.drivers, &inv.lamps })
+			for (const spike3_device_row &d : *list)
+				std::printf("%s,%u,\"%s\",%d,%d,%u,%u,%u,%d,%u\n",
+					d.kind == 1 ? "switch" : d.kind == 2 ? "driver" : "lamp", unsigned(d.manual_id), d.name.c_str(),
+					d.node, d.bit, unsigned(d.group), unsigned(d.pos), unsigned(d.type), d.sw_id, unsigned(d.master_index));
+		std::fprintf(stderr, "[spike3] devices: image ends 0x%llx; master %llu records at 0x%llx; switches %zu (at 0x%llx), drivers %zu (at 0x%llx), lamps %zu (at 0x%llx)%s\n",
+			(unsigned long long)os.program_end(),
+			(unsigned long long)inv.master_count, (unsigned long long)inv.master_base,
+			inv.switches.size(), (unsigned long long)inv.class_base[1], inv.drivers.size(), (unsigned long long)inv.class_base[2],
+			inv.lamps.size(), (unsigned long long)inv.class_base[3], inv.found ? "" : " (no master table found)");
 	}
 	const double wall = std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count();
 	std::fprintf(stderr, "[spike3] %s after %.1f s of emulated time in %.1f s (%llu system calls)\n",

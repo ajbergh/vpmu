@@ -457,6 +457,7 @@ bool spike3_linux::start(const config &cfg, std::string &error)
 	const uint64_t bias = etype == 3 ? spike3_memory::PROGRAM_BASE : 0;
 	if (!load_elf(elf, bias, entry, phdr, phnum, image_end, interp, error)) return false;
 	m_mem.set_brk_base(image_end);
+	m_image_end = image_end;
 	m_program_bias = bias;
 	const uint64_t program_entry = entry;
 	uint64_t interp_base = 0, start_pc = entry;

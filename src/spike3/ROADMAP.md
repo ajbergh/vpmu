@@ -32,7 +32,13 @@ and publish DRM_PRIME frames whose dma-buf sentinel the EGL layer uploads as a t
 HEVC attract clip and Transformers 1.00.0's title clip now draw over their slides. Measured 2026-12-25:
 AC/DC Remastered ran 300.0 s of emulated time with no stop and no unknown system call (17,667 flips, 298.9 s
 of sound, 47,117 switch polls; 0.22x real time). Phase 2 acceptance met except the unexplained black after
-the attract clip ends on AC/DC.
+the attract clip ends on AC/DC. **Phase 3 started**: the game's device tables (master table + the switch,
+driver and lamp object arrays) are found by structure in the live image (`spike3_inventory.*`,
+`spike3boot --devices`): AC/DC Remastered 0.87.0 85 switches / 27 drivers / 403 lamps, Transformers 1.00.0
+80 / 22 / 299, all rows identical to Kiki's `build_inventory.py` on the same ELFs; a switch's runtime number
+is its master class-1 ordinal. Measured 2026-12-25 (same run): with video playing and a credit granted, START
+still starts no game (mode flags 0x0010, switch table sees sw 81 = 0); Guided Setup's Save & Exit keys
+(Service Minus + Select) bring the attract back from the black screen.
 
 **Phase 3 started 2026-12-25 (AC/DC Remastered 0.87.0, a Kiki version)**: the title's boards now come from
 `spike3_titles.h` (the Kiki profiles' nodebus slots, checked against the `.hex` files); with AC/DC's own six
