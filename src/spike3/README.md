@@ -59,6 +59,12 @@ owner's OTP key (never stored in this repository).
 
 `spike3boot --root <card> --game /games/transformers_mtmte_le/game --gl <ANGLE dir> --frames <dir> --frame-ms N`
 
+With **`--window`** instead of `--frames` the same run shows the LCD live in a 960x540 Win32 window (every
+frame read back as a 32-bit DIB and stretched into it; closing the window stops the run). Emulation runs at
+about a fifth of real time here, so the picture is slow - e.g. the AC/DC demo: `spike3boot --root acdc --game
+/games/ac_dc_remastered/game --gl <ANGLE dir> --rest --patch --window --seconds 75 --press
+0:10@19:250,0:8@20:250,1:16@22:800,1:16@23:800,1:16@24:800,1:16@25:800,1:11@28:800,...`.
+
 - **What the game needs.** `libgbm.so.1`, `libEGL.so.1` and `libGLESv2.so.2` are Mesa's on the card
   (`/usr/lib64`, with GPU drivers the machine has not): the host provides all three (`spike3_hle_gl*.cpp`, the
   16 `gbm_*`, 14 `egl*` the game imports plus the EGL extensions it takes by name, and the 73 `gl*`). The card's own
