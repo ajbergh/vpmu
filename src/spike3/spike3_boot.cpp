@@ -19,6 +19,7 @@
 #include "spike3_devices.h"
 #include "spike3_linux.h"
 #include "spike3_memory.h"
+#include "spike3_patches.h"
 #include "spike3_png.h"
 #include "spike3_titles.h"
 
@@ -94,7 +95,7 @@ int main(int argc, char **argv)
 {
 	std::string root, game, hostname = "000000", gl_dir, frames, wav, press_text;
 	double seconds = 10, frame_ms = 1000;
-	bool trace = false, trace_hle = false, devices = false, rest = false;
+	bool trace = false, trace_hle = false, devices = false, rest = false, diag = false, patch = false;
 	for (int i = 1; i < argc; i++) {
 		const std::string a = argv[i];
 		auto next = [&]() -> std::string { return i + 1 < argc ? argv[++i] : std::string(); };
@@ -111,6 +112,8 @@ int main(int argc, char **argv)
 		else if (a == "--trace-hle") trace_hle = true;
 		else if (a == "--devices") devices = true;
 		else if (a == "--rest") rest = true;
+		else if (a == "--diag") diag = true;
+		else if (a == "--patch") patch = true;
 		else { std::fprintf(stderr, "unknown option %s\n", a.c_str()); return 2; }
 	}
 	if (root.empty()) { std::fprintf(stderr, "spike3boot --root <dir> [--game <guest path>] [--seconds N] [--trace] [--trace-hle]\n"); return 2; }
@@ -186,6 +189,11 @@ int main(int argc, char **argv)
 
 	std::string error;
 	if (!os.start(cfg, error)) { std::fprintf(stderr, "start: %s\n", error.c_str()); return 1; }
+	if (patch) {
+		const spike3_patch_report r = spike3_apply_title_patches(mem, title);
+		std::fprintf(stderr, "[spike3] patches: %s: %d applied, %d already, %d refused%s%s\n",
+			title.c_str(), r.applied, r.already, r.refused, r.refused ? ": " : "", r.detail.c_str());
+	}
 
 	const auto began = std::chrono::steady_clock::now();
 	const uint64_t slice = cfg.clock_hz / 100; // 10 ms of emulated time
@@ -194,6 +202,67 @@ int main(int argc, char **argv)
 	std::vector<int16_t> sound;
 	std::vector<press> presses = parse_presses(press_text);
 	bool rest_done = !rest;
+	double next_diag = diag ? 6.0 : 1e30;
+	auto diag_state = [&](double now_s) {
+		// AC/DC Remastered 0.87.0's own start-readiness anchors (Kiki's STARTUP_READINESS.md):
+		// boot_complete 0x45fd648, node flags 0x4678af0 / state 0x4678b88, factory bitmap through
+		// 0x467bef0 (bit 2 CHECKED), mode flags through 0x886710, the event queue at 0x45fe6b0
+		const uint64_t b = spike3_memory::PROGRAM_BASE;
+		uint8_t boot = 0xff;
+		uint32_t node_flags = 0xffffffff, node_state = 0xffffffff;
+		uint64_t mode_pp = 0, fbits = 0;
+		uint16_t mode_flags = 0xffff;
+		mem.get(b + 0x45fd648ull, boot);
+		mem.get(b + 0x4678af0ull, node_flags);
+		mem.get(b + 0x4678b88ull, node_state);
+		mem.get(b + 0x467bef0ull, fbits);
+		mem.get(b + 0x886710ull, mode_pp);
+		if (mode_pp) mem.get(mode_pp, mode_flags);
+		uint8_t fb[9] = {};
+		if (fbits) mem.read(fbits, fb, 9);
+		uint64_t head = 0, current = 0, tail = 0;
+		const uint64_t q = b + 0x45fe6b0ull;
+		mem.get(q + 8, head);
+		mem.get(q + 0x10, current);
+		mem.get(q + 0x150, tail);
+		std::string entries;
+		uint64_t a = head;
+		for (int k = 0; k < 40 && a; k++) {
+			uint16_t id = 0, flags = 0;
+			uint64_t next = 0;
+			int32_t ticks = 0;
+			mem.get(a + 0, id);
+			mem.get(a + 2, flags);
+			mem.get(a + 0xe8, next);
+			mem.get(a + 0xf0, ticks);
+			char e[80];
+			std::snprintf(e, sizeof(e), " %02x%s(f%04x t%d)", unsigned(id), a == current ? "*" : "", unsigned(flags), int(ticks));
+			entries += e;
+			if (next == a) break;
+			a = next;
+		}
+		// the game's switch array (0x460d3b0 -> array, 0x30 a record, state at +0x28): Start sw 81,
+		// Left Coin sw 83, Trough 6 sw 29, Left Flipper EOS sw 25; and the derived channel-1 idle buffer
+		uint64_t swap = 0, idle1 = 0;
+		mem.get(b + 0x460d3b0ull, swap);
+		mem.get(b + 0x460d668ull + 0xb0, idle1);
+		char sws[160] = "";
+		if (swap && swap - b < 0x10000000ull) {
+			unsigned ids[] = { 81, 83, 29, 25 };
+			for (unsigned id : ids) {
+				uint8_t st = 0xff;
+				uint16_t edges = 0xffff;
+				mem.get(swap + uint64_t(id) * 0x30 + 0x28, st);
+				mem.get(swap + uint64_t(id) * 0x30 + 0x26, edges);
+				char t[40];
+				std::snprintf(t, sizeof(t), " sw%u=%02x/e%u", id, unsigned(st), unsigned(edges));
+				strcat(sws, t);
+			}
+		}
+		std::fprintf(stderr, "[spike3] state %.1f: boot %02x node_flags %08x node_state %08x mode %04x factory[%02x %02x %02x %02x] queue head %llx cur %llx tail %llx:%s | idle1 %llx%s\n",
+			now_s, unsigned(boot), node_flags, node_state, unsigned(mode_flags), fb[0], fb[1], fb[2], fb[3],
+			(unsigned long long)head, (unsigned long long)current, (unsigned long long)tail, entries.c_str(), (unsigned long long)idle1, sws);
+	};
 	while (os.state() == spike3_linux::status::running && total < limit) {
 		os.run(int64_t(slice));
 		total += slice;
@@ -204,16 +273,19 @@ int main(int argc, char **argv)
 			machine.load_inventory(os.program_end());
 			if (machine.inventory().found) { machine.apply_rest_states(); rest_done = true; }
 		}
+		if (now_s >= next_diag) { diag_state(now_s); next_diag = now_s + 2.0; }
 		for (press &p : presses) {
 			if (!p.down && now_s >= p.at) {
 				machine.set_switch(uint8_t(p.slot), uint8_t(p.input), true);
 				p.down = true;
 				std::fprintf(stderr, "[spike3] press: slot %d input %d closed at %.3f s\n", p.slot, p.input, now_s);
+				if (diag) diag_state(now_s);
 			}
 			if (p.down && !p.up && now_s >= p.at + double(p.hold) / 1000.0) {
 				machine.set_switch(uint8_t(p.slot), uint8_t(p.input), false);
 				p.up = true;
 				std::fprintf(stderr, "[spike3] press: slot %d input %d opened at %.3f s\n", p.slot, p.input, now_s);
+				if (diag) diag_state(now_s);
 			}
 		}
 		if (!wav.empty()) { std::vector<int16_t> s = machine.audio().take(); sound.insert(sound.end(), s.begin(), s.end()); }
