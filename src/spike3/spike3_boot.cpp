@@ -5,12 +5,15 @@
 //     spike3boot --root <extracted root, with the title's folder under games/> [--game /games/<name>/game]
 //                [--seconds <s>] [--trace] [--trace-hle] [--hostname <name>]
 //                [--gl <ANGLE directory> [--frames <directory>] [--frame-ms <ms>]] [--wav <file>]
+//                [--press <slot>:<input>[@<seconds>[:<hold_ms>]],...]
 //
 // Runs the game program for the given emulated time and reports where its threads stand and what it
 // asked of the machine's devices. With --gl the LCD is drawn (ANGLE's libEGL and libGLESv2 from that
 // directory), and --frames saves what it shows as PNG files, one every --frame-ms of emulated time
 // (1000 by default). --wav saves the sound the card played (stereo S16, 44.1 kHz, the amplifier's gain) as
-// a WAV file.
+// a WAV file. --press closes a board's switch (its node slot and input number, the board's poll: input p is byte
+// p/8, bit p%8; slot 0 is the CPU board's own inputs, the SPI channel 0) from the given second of emulated time
+// for hold_ms (300 by default), then opens it: e.g. Transformers' Left Coin 1:16 and Start Button 1:11.
 
 #include "spike3_cpu.h"
 #include "spike3_devices.h"
@@ -42,6 +45,32 @@ std::vector<uint8_t> read_host_file(const std::string &path)
 	return out;
 }
 
+// A scripted switch: closes at `at` seconds of emulated time for `hold` ms
+struct press { int slot = 0, input = 0; double at = 0; int hold = 300; bool down = false, up = false; };
+
+// "slot:input[@seconds[:hold_ms]]" items, comma separated
+std::vector<press> parse_presses(const std::string &text)
+{
+	std::vector<press> out;
+	size_t at = 0;
+	while (at < text.size()) {
+		size_t comma = text.find(',', at);
+		if (comma == std::string::npos) comma = text.size();
+		const std::string item = text.substr(at, comma - at);
+		at = comma + 1;
+		press p;
+		unsigned s = 0, i = 0, h = 300;
+		double t = 20;
+		if (std::sscanf(item.c_str(), "%u:%u@%lf:%u", &s, &i, &t, &h) >= 3 || std::sscanf(item.c_str(), "%u:%u", &s, &i) == 2) {
+			p.slot = int(s); p.input = int(i); p.at = t; p.hold = int(h);
+			out.push_back(p);
+		} else {
+			std::fprintf(stderr, "spike3boot: --press: \"%s\" is not slot:input[@seconds[:hold_ms]]\n", item.c_str());
+		}
+	}
+	return out;
+}
+
 // A WAV of the card's samples: stereo, 16-bit PCM, 44.1 kHz
 bool write_wav(const std::string &path, const std::vector<int16_t> &samples)
 {
@@ -62,7 +91,7 @@ bool write_wav(const std::string &path, const std::vector<int16_t> &samples)
 
 int main(int argc, char **argv)
 {
-	std::string root, game, hostname = "000000", gl_dir, frames, wav;
+	std::string root, game, hostname = "000000", gl_dir, frames, wav, press_text;
 	double seconds = 10, frame_ms = 1000;
 	bool trace = false, trace_hle = false;
 	for (int i = 1; i < argc; i++) {
@@ -76,6 +105,7 @@ int main(int argc, char **argv)
 		else if (a == "--frames") frames = next();
 		else if (a == "--frame-ms") frame_ms = std::atof(next().c_str());
 		else if (a == "--wav") wav = next();
+		else if (a == "--press") press_text = next();
 		else if (a == "--trace") trace = true;
 		else if (a == "--trace-hle") trace_hle = true;
 		else { std::fprintf(stderr, "unknown option %s\n", a.c_str()); return 2; }
@@ -154,9 +184,23 @@ int main(int argc, char **argv)
 	uint64_t total = 0;
 	const uint64_t limit = uint64_t(seconds * double(cfg.clock_hz));
 	std::vector<int16_t> sound;
+	std::vector<press> presses = parse_presses(press_text);
 	while (os.state() == spike3_linux::status::running && total < limit) {
 		os.run(int64_t(slice));
 		total += slice;
+		const double now_s = double(total) / double(cfg.clock_hz);
+		for (press &p : presses) {
+			if (!p.down && now_s >= p.at) {
+				machine.set_switch(uint8_t(p.slot), uint8_t(p.input), true);
+				p.down = true;
+				std::fprintf(stderr, "[spike3] press: slot %d input %d closed at %.3f s\n", p.slot, p.input, now_s);
+			}
+			if (p.down && !p.up && now_s >= p.at + double(p.hold) / 1000.0) {
+				machine.set_switch(uint8_t(p.slot), uint8_t(p.input), false);
+				p.up = true;
+				std::fprintf(stderr, "[spike3] press: slot %d input %d opened at %.3f s\n", p.slot, p.input, now_s);
+			}
+		}
 		if (!wav.empty()) { std::vector<int16_t> s = machine.audio().take(); sound.insert(sound.end(), s.begin(), s.end()); }
 	}
 	if (!wav.empty()) {

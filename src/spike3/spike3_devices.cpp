@@ -72,6 +72,7 @@ void spike3_machine::start(const config &cfg)
 	m_backbox_percent = 100;
 	std::memset(m_keys, 0, sizeof(m_keys));
 	std::memset(m_node_frames, 0, sizeof(m_node_frames));
+	for (auto &row : m_inputs) std::memset(row, 0xff, sizeof(row)); // every switch open
 	m_drm.start(cfg.display_width, cfg.display_height, 60);
 	spike3_gl::display_config display = cfg.display;
 	display.lcd_width = cfg.display_width;
@@ -190,6 +191,18 @@ int64_t spike3_machine::ioctl(const std::string &path, uint32_t req, uint64_t ar
 uint64_t spike3_machine::memory(const std::string &path, uint64_t offset, uint64_t len)
 {
 	return path == "/dev/dri/card1" ? m_drm.memory(offset, len) : 0;
+}
+
+void spike3_machine::set_switch(uint8_t slot, uint8_t input, bool closed)
+{
+	if (slot == 0) {
+		// the CPU board's own inputs, the SPI channel 0 (spike3_cpuboard.cpp)
+		if (input < 64) { if (closed) m_spi_idle[input / 8] &= uint8_t(~(1u << (input % 8))); else m_spi_idle[input / 8] |= uint8_t(1u << (input % 8)); }
+		return;
+	}
+	if (slot >= 32 || input >= 64) return;
+	if (closed) m_inputs[slot][input / 8] &= uint8_t(~(1u << (input % 8)));
+	else m_inputs[slot][input / 8] |= uint8_t(1u << (input % 8));
 }
 
 std::string spike3_machine::summary() const
