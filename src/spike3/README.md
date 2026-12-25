@@ -324,7 +324,12 @@ Kiki has this exact version (`AC_DC_REMASTERED/0.87.0`), so its profile gives th
   polarity, `[26]` the end-of-stroke contact; a one-byte payload clears the rule): measured in the started
   game, Left Flipper (8-DR-5) rule sw 25 closed (8-SW-25, the button), pulse 255 for 40 ms, hold 30, EOS 16
   (8-SW-16); Right Flipper (8-DR-0) sw 24 closed, pulse 232, 40 ms, hold 30, EOS 31; Left/Right Slingshot
-  (8-DR-3/-2) sw 30/29 closed, pulse 255, 64 ms, hold 0.
+  (8-DR-3/-2) sw 30/29 closed, pulse 255, 64 ms, hold 0. **The rule's local reflex fires on the switch**:
+  `spike3_machine::set_switch` tells the outputs when a switch changes, and a coil whose rule names that
+  switch (and polarity) as its primary contact fires the rule's pulse and counts it (Kiki's
+  `reflex_primary_active`; the EOS contact's reach is counted too). Measured in the started game:
+  `--press 8:25` (8-SW-25, Left Flipper Button) gave Left Flipper (8-DR-5) fired (level 255, 40 ms),
+  reflex fires 1; `--press 8:24` gave Right Flipper (8-DR-0) fired (level 232, 40 ms), reflex fires 1.
 - **The lamp outputs are decoded to the manual's lamps too** (`spike3_outputs.*`): inner 0x80-0xBF
   SetLEDMultiple2 through the grammar of Kiki's `nodebus_lamp_command.c` (the pin nodes' LPC1313 parser: 96
   channels = 12 groups of 8, the 1.43 image's strict embedded-bank form): a single index, an explicit list
