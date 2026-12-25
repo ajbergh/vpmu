@@ -41,6 +41,9 @@ struct spike3_inventory
 	uint32_t master_count = 0;
 	uint64_t class_base[4] = {}, class_count[4] = {}; // per class 1..3
 	std::vector<spike3_device_row> switches, drivers, lamps;
+	// A switch by its manual callout (the Stern service-manual / test-menu number: Start Button 93, Left
+	// Coin 96, Trough 1 20 on AC/DC), null when there is none
+	const spike3_device_row *find_switch(uint16_t manual_id) const;
 };
 
 // Finds the tables in the program image [image_base, image_end) of `mem` (its data, as the game has
