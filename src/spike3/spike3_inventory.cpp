@@ -289,3 +289,9 @@ spike3_inventory spike3_find_inventory(spike3_memory &mem, uint64_t image_base, 
 	}
 	return inv;
 }
+
+const spike3_device_row *spike3_inventory::find_switch(uint16_t manual_id) const
+{
+	for (const spike3_device_row &d : switches) if (d.manual_id == manual_id) return &d;
+	return nullptr;
+}

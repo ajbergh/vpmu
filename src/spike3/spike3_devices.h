@@ -90,6 +90,15 @@ public:
 	// The game's own device tables (switches, drivers, lamps), found by structure in its image, which
 	// ends at `image_end` (spike3_linux::program_end()): their manual callouts, boards and pins
 	spike3_inventory find_devices(uint64_t image_end);
+	// Finds the tables once and keeps them (find_devices' tables are static initialized data of the
+	// program image, there from its load)
+	void load_inventory(uint64_t image_end);
+	const spike3_inventory &inventory() const { return m_inventory; }
+	// A switch by its manual callout (e.g. Start Button 93, Left Coin 96 on AC/DC) and whether it is open
+	bool set_switch_number(uint16_t manual_id, bool closed);
+	// Closes the switches that rest closed on the machine: the trough's ball positions (not "Trough
+	// Jam") and the flippers' end-of-stroke switches ("... EOS"); returns how many
+	int apply_rest_states();
 
 	// The netbridge image's CRC-32 as the bridge reports it: its .text, .rodata and .binary_info
 	// sections chained (0 when the image is not an ELF with them)
@@ -103,6 +112,7 @@ private:
 	spike3_small_libs m_small;
 	spike3_video_frames m_video_frames;
 	spike3_video_libs m_video_libs;
+	spike3_inventory m_inventory;
 	config m_cfg;
 
 	// ---- the netbridge

@@ -216,6 +216,36 @@ spike3_inventory spike3_machine::find_devices(uint64_t image_end)
 	return spike3_find_inventory(m_mem, spike3_memory::PROGRAM_BASE, image_end);
 }
 
+void spike3_machine::load_inventory(uint64_t image_end)
+{
+	m_inventory = spike3_find_inventory(m_mem, spike3_memory::PROGRAM_BASE, image_end);
+}
+
+bool spike3_machine::set_switch_number(uint16_t manual_id, bool closed)
+{
+	const spike3_device_row *d = m_inventory.find_switch(manual_id);
+	if (!d || d->node < 0 || d->node > 15) return false;
+	set_switch(uint8_t(d->node), uint8_t(d->bit), closed);
+	return true;
+}
+
+int spike3_machine::apply_rest_states()
+{
+	int n = 0;
+	std::string names;
+	for (const spike3_device_row &d : m_inventory.switches) {
+		if (d.node < 0 || d.node > 15) continue;
+		const bool trough = d.name.rfind("Trough ", 0) == 0 && d.name.find("Jam") == std::string::npos;
+		const bool eos = d.name.find("EOS") != std::string::npos;
+		if (!trough && !eos) continue;
+		set_switch(uint8_t(d.node), uint8_t(d.bit), true);
+		names += (names.empty() ? "" : ", ") + d.name;
+		n++;
+	}
+	if (n) log("devices: " + std::to_string(n) + " switches rest closed: " + names);
+	return n;
+}
+
 std::string spike3_machine::summary() const
 {
 	std::string s = "netbridge commands:";

@@ -257,8 +257,8 @@ Kiki has this exact version (`AC_DC_REMASTERED/0.87.0`), so its profile gives th
   bridge's `0x15` status is folded into (Action/Start/adjacent at derived bits 2/13/11). Our
   `set_switch(1, ...)` arrives through that snapshot (verified in the idle buffer above).
 - **Balls and rest states**: the game reads 6 balls installed when the trough switches are closed (slot 8 inputs
-  32-37, Trough 6..1, Kiki manual 15-20; `--press 8:32@0:900000,...`); they rest open in the model until a table
-  closes them (phase 3's rest states).
+  32-37, Trough 6..1, Kiki manual 15-20; `--press 8:32@0:900000,...`); they rest open in the model until the
+  inventory's rest states close them (`--rest`, see below).
 - **START didn't start a game yet**: with a credit on the board, `--press 1:11` reaches the game's switch table
   (sw_id 81 = 0) and a start-button sound plays, but no new coil rule, trough pulse or flipper rule follows
   (`41/41` stays at 6, `41/40` at 28-29). The likeliest cause is the missing attract video holding the game in
@@ -286,6 +286,17 @@ Kiki has this exact version (`AC_DC_REMASTERED/0.87.0`), so its profile gives th
   identical. The finder also scans the program image to its data end (`spike3_linux::program_end()`, all
   PT_LOADs: `m_text_hi` had only the executable ones, which missed the tables), by page through the host
   pointer.
+- **The rest states come from those tables** (`spike3boot --rest`): `spike3_machine::apply_rest_states()` closes
+  the switches whose names are the trough's ball positions ("Trough " and not "Trough Jam") or a flipper's
+  end-of-stroke ("... EOS"). On AC/DC 0.87.0 that is 10 switches: Left/Right Flipper EOS (8-SW-16/31), Trough
+  6..1 (8-SW-32..37), Low PF Left/Right Flipper EOS (8-SW-15/14), all from the found inventory (the same node 8
+  inputs 32-37 that were scripted by hand before: measured with `--rest` the 24 s run carries on through the
+  boot screen, the attract video and slides at 18-24 s, the black Guided Setup page from 25 s, as before).
+  `set_switch_number(manual, closed)` closes a switch by its manual callout (Start Button 93, Left Coin 96,
+  Trough 1 20, ...) for the PinMAME half later. The tables' name pointers are relocated by the dynamic linker:
+  the inventory reads once the program has started (taken at 0.5 s, before the first switch poll). A run
+  **without `--gl`** on AC/DC stops at 1.5 s in `src/ShaderProgram.cpp`: with no ANGLE every GL name is 0 and
+  the game's own assert fires - not a fault of the tables.
 
 ## Not done (what stops a game here, in order)
 

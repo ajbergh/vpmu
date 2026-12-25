@@ -94,7 +94,7 @@ int main(int argc, char **argv)
 {
 	std::string root, game, hostname = "000000", gl_dir, frames, wav, press_text;
 	double seconds = 10, frame_ms = 1000;
-	bool trace = false, trace_hle = false, devices = false;
+	bool trace = false, trace_hle = false, devices = false, rest = false;
 	for (int i = 1; i < argc; i++) {
 		const std::string a = argv[i];
 		auto next = [&]() -> std::string { return i + 1 < argc ? argv[++i] : std::string(); };
@@ -110,6 +110,7 @@ int main(int argc, char **argv)
 		else if (a == "--trace") trace = true;
 		else if (a == "--trace-hle") trace_hle = true;
 		else if (a == "--devices") devices = true;
+		else if (a == "--rest") rest = true;
 		else { std::fprintf(stderr, "unknown option %s\n", a.c_str()); return 2; }
 	}
 	if (root.empty()) { std::fprintf(stderr, "spike3boot --root <dir> [--game <guest path>] [--seconds N] [--trace] [--trace-hle]\n"); return 2; }
@@ -192,10 +193,17 @@ int main(int argc, char **argv)
 	const uint64_t limit = uint64_t(seconds * double(cfg.clock_hz));
 	std::vector<int16_t> sound;
 	std::vector<press> presses = parse_presses(press_text);
+	bool rest_done = !rest;
 	while (os.state() == spike3_linux::status::running && total < limit) {
 		os.run(int64_t(slice));
 		total += slice;
 		const double now_s = double(total) / double(cfg.clock_hz);
+		// the device tables' pointers are relocated by the dynamic linker once the program starts: the
+		// rest states come from them as soon as they read, well before the game's first switch poll
+		if (!rest_done && now_s >= 0.5) {
+			machine.load_inventory(os.program_end());
+			if (machine.inventory().found) { machine.apply_rest_states(); rest_done = true; }
+		}
 		for (press &p : presses) {
 			if (!p.down && now_s >= p.at) {
 				machine.set_switch(uint8_t(p.slot), uint8_t(p.input), true);
@@ -222,7 +230,8 @@ int main(int argc, char **argv)
 	if (devices) {
 		// the game's own device tables (its switches, drivers, lamps), by structure: a CSV on stdout,
 		// kind,manual,name,node,bit,group,pos,type,sw_id,master_index
-		const spike3_inventory inv = machine.find_devices(os.program_end());
+		if (!machine.inventory().found) machine.load_inventory(os.program_end());
+		const spike3_inventory &inv = machine.inventory();
 		std::printf("kind,manual,name,node,bit,group,pos,type,sw_id,master_index\n");
 		for (const auto *list : { &inv.switches, &inv.drivers, &inv.lamps })
 			for (const spike3_device_row &d : *list)
