@@ -42,8 +42,10 @@ rule, 0x4D stop) are decoded to the manual's drivers, and **a game starts**: fou
 quarter credits: `CREDITS 1/4` is $0.25 of a $1.00 game) and Start after Guided Setup's Save & Exit take
 `mode_flags` 0x0110 (Guided Setup, the black page) -> 0x0010 -> 0x0000 (gameplay), the Trough (8-DR-1) fires,
 the flipper and slingshot rules arm, and the LCD shows BALL 1 / BACK IN BLACK; Kiki's factory-config patch
-table for AC/DC 0.87.0 is in `spike3_patches.*` (`--patch`, not needed for the start). Lamp writes are counted
-only; the ball serve is not modelled yet (the trough fires repeatedly).
+table for AC/DC 0.87.0 is in `spike3_patches.*` (`--patch`, not needed for the start). The lamp writes are
+decoded to the manual's lamps by Kiki's SetLEDMultiple2 grammar (181 lamps driven in a 16 s attract run, 0
+refused; the 16 GI channels at 204 and Coin Enable at 255 on). The ball serve is not modelled yet (the trough
+fires repeatedly).
 
 **Phase 3 started 2026-12-25 (AC/DC Remastered 0.87.0, a Kiki version)**: the title's boards now come from
 `spike3_titles.h` (the Kiki profiles' nodebus slots, checked against the `.hex` files); with AC/DC's own six

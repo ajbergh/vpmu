@@ -7,11 +7,155 @@
 
 #include <cstdio>
 
+namespace {
+
+// The pin nodes' lamp grammar, as Kiki's nodebus_lamp_command.c implements the LPC1313 parser: 96
+// channels (12 groups of 8), and the 1.43 image is the strict embedded-mode one
+struct lamp_ev { uint16_t channel = 0; uint8_t level = 0, time = 0; };
+constexpr unsigned PIN_CHANNELS = 96;
+
+// The selected channels of a SetLEDMultiple2 payload: a single index, an explicit list (command bit
+// 0x20, ended by the first byte with its high bit set), or grouped selectors (payload[0] bit 7 set:
+// byte 1 is the start/end group span; the masks follow the span's grammar)
+bool select_channels(uint8_t command, const uint8_t *payload, size_t length, unsigned channels, unsigned last_group,
+	std::vector<lamp_ev> &events, size_t &used)
+{
+	if (!length) return false;
+	size_t position = 1;
+	events.clear();
+	if (!(payload[0] & 0x80u)) {
+		events.push_back({ payload[0], 0, 0 });
+		if (command & 0x20u) {
+			uint8_t item = 0;
+			do {
+				if (position >= length) return false;
+				item = payload[position++];
+				events.push_back({ uint16_t(item & 0x7fu), 0, 0 });
+			} while (!(item & 0x80u));
+		}
+		for (const lamp_ev &e : events) if (e.channel >= channels) return false;
+	} else {
+		if (length < 2) return false;
+		const unsigned start = payload[1] >> 4, end = payload[1] & 0x0fu;
+		if (start > end || end > last_group) return false;
+		const unsigned groups = end - start + 1;
+		unsigned selectors = payload[0] & 0x3fu;
+		const uint8_t default_mask = payload[0] & 0x40u ? 0xffu : 0x00u;
+		position = 2;
+		if (groups > 8) {
+			if (command & 0x20u) {
+				if (position >= length) return false;
+				selectors |= unsigned(payload[position++]) << 4;
+			} else {
+				selectors |= 0xff0u;
+			}
+		}
+		for (unsigned offset = 0; offset < groups; offset++) {
+			// a short span always carries its endpoint masks; a long one selects each mask
+			const bool explicit_mask = groups > 8 ? (selectors & (1u << offset)) != 0
+				: offset == 0 || offset == groups - 1 || (selectors & (1u << (offset - 1))) != 0;
+			uint8_t mask = default_mask;
+			if (explicit_mask) {
+				if (position >= length) return false;
+				mask = payload[position++];
+			}
+			for (unsigned bit = 0; bit < 8; bit++)
+				if (mask & (1u << bit)) events.push_back({ uint16_t((start + offset) * 8 + bit), 0, 0 });
+		}
+	}
+	used = position;
+	return true;
+}
+
+// 0x80-0xbf: brightness (command bits 0-1), timing mode (bits 2-4), index list / selector control
+// (bit 5); the embedded-bank form is mode 0x10
+bool parse_multiple2(uint8_t command, const uint8_t *payload, size_t length, std::vector<lamp_ev> &events)
+{
+	if (!length) return false;
+	uint8_t mode = command & 0x1cu;
+	uint16_t base = 0;
+	if (mode == 0x10u) {
+		// the 1.43 pin node refuses the reserved low bits and a nested mode escape, and bank 0 only
+		if ((payload[0] & 3u) || (payload[0] & 0x1cu) == 0x10u) return false;
+		const unsigned bank = payload[0] >> 5;
+		if (bank > 0) return false;
+		base = uint16_t(bank * PIN_CHANNELS);
+		mode = payload[0] & 0x1cu;
+		payload++;
+		length--;
+	}
+	size_t position = 0;
+	if (!select_channels(command, payload, length, PIN_CHANNELS, PIN_CHANNELS / 8 - 1, events, position)) return false;
+	const size_t selected = events.size();
+	const bool grouped = (payload[0] & 0x80u) != 0;
+	const uint8_t *bits = nullptr;
+	if (grouped && (mode & 0x08u)) {
+		const size_t packed = (selected + 7) / 8;
+		if (packed > length - position) return false;
+		bits = payload + position;
+		position += packed;
+	}
+	const unsigned brightness = command & 3u;
+	const size_t level_bytes = brightness == 2 ? selected : brightness == 3 ? 1 : 0;
+	const size_t level_reads = brightness == 2 ? selected : brightness == 3 ? 1 : 0;
+	if (level_reads && (position > length || level_reads > length - position)) return false;
+	for (size_t i = 0; i < selected; i++)
+		events[i].level = brightness == 2 ? payload[position + i] : brightness == 3 ? payload[position] : brightness == 1 ? 255 : 0;
+	position += level_bytes;
+	uint8_t common = 0, alternate = 0;
+	if (mode & 0x10u) {
+		if (position >= length) return false;
+		common = payload[position++];
+	}
+	if ((mode & 0x0cu) == 0x08u) {
+		if (position >= length) return false;
+		alternate = payload[position++];
+	}
+	for (size_t i = 0; i < selected; i++) {
+		const bool overridden = bits && (bits[i / 8] & (1u << (i % 8)));
+		events[i].time = common;
+		if (mode == 0 || ((mode & 0x0cu) == 0x0cu && (!grouped || overridden))) {
+			if (position >= length) return false;
+			events[i].time = payload[position++];
+		} else if ((mode & 0x0cu) == 0x08u && overridden) {
+			events[i].time = alternate;
+		}
+		events[i].channel = uint16_t(events[i].channel + base);
+	}
+	return true; // trailing bytes are ignored, as the original grammar does
+}
+
+// 0xc0-0xcf (a pin node): [first channel LE16][common time][levels...], or with common time 255 a
+// [time, level] pair per channel
+bool parse_contiguous(const uint8_t *payload, size_t length, std::vector<lamp_ev> &events)
+{
+	if (length < 3) return false;
+	const unsigned first = unsigned(payload[0]) | (unsigned(payload[1]) << 8);
+	const uint8_t common = payload[2];
+	const size_t tail = length - 3;
+	if (common == 255 && (tail & 1)) return false;
+	const size_t selected = common == 255 ? tail / 2 : tail;
+	if (first >= PIN_CHANNELS || selected > PIN_CHANNELS - first) return false;
+	events.clear();
+	for (size_t i = 0; i < selected; i++) {
+		lamp_ev e;
+		e.channel = uint16_t(first + i);
+		e.time = common == 255 ? payload[3 + 2 * i] : common;
+		e.level = common == 255 ? payload[4 + 2 * i] : payload[3 + i];
+		events.push_back(e);
+	}
+	return true;
+}
+
+} // anonymous namespace
+
 void spike3_outputs::start(std::function<void (const std::string &)> log)
 {
 	m_log = std::move(log);
 	m_coils.clear();
+	m_lamps.clear();
 	m_counts.clear();
+	m_bad_led = 0;
 	m_noted.clear();
 }
 
@@ -38,6 +182,27 @@ spike3_outputs::coil &spike3_outputs::coil_for(const spike3_inventory &inv, uint
 		m_log(text);
 	}
 	static coil none;
+	return none;
+}
+
+spike3_outputs::lamp &spike3_outputs::lamp_for(const spike3_inventory &inv, uint8_t slot, uint8_t channel, uint64_t now_ns)
+{
+	static lamp none;
+	none.node = -1;
+	none.updates = 0;
+	for (const spike3_device_row &d : inv.lamps) {
+		if (d.node == slot && d.bit == channel) {
+			lamp &l = m_lamps[d.manual_id];
+			if (!l.updates) {
+				l.manual_id = d.manual_id;
+				l.node = d.node;
+				l.bit = d.bit;
+				l.name = d.name;
+			}
+			l.last_ns = now_ns;
+			return l;
+		}
+	}
 	return none;
 }
 
@@ -75,9 +240,26 @@ void spike3_outputs::frame(const spike3_inventory &inv, uint8_t slot, const uint
 		else c.cleared++;
 		break;
 	}
-	default:
+	default: {
 		m_counts[(uint32_t(cmd) << 8) | slot]++;
+		std::vector<lamp_ev> events;
+		bool parsed = false;
+		if (cmd >= 0x80 && cmd <= 0xbf) parsed = parse_multiple2(cmd, inner + 1, len - 2, events);
+		else if (cmd >= 0xc0 && cmd <= 0xcf) parsed = parse_contiguous(inner + 1, len - 2, events);
+		else break;
+		if (!parsed) {
+			m_bad_led++;
+			break;
+		}
+		for (const lamp_ev &e : events) {
+			lamp &l = lamp_for(inv, slot, uint8_t(e.channel), now_ns);
+			if (l.node < 0) continue;
+			l.level = e.level;
+			l.time = e.time;
+			l.updates++;
+		}
 		break;
+	}
 	}
 }
 
@@ -100,13 +282,30 @@ std::string spike3_outputs::summary() const
 		s += head;
 	}
 	if (!m_counts.empty()) {
-		std::string lamps;
+		std::string counts;
 		for (const auto &e : m_counts) {
 			char b[32];
 			std::snprintf(b, sizeof(b), " %02x/slot%u x%llu", unsigned(e.first >> 8), unsigned(e.first & 0xff), (unsigned long long)e.second);
-			lamps += b;
+			counts += b;
 		}
-		s += " lamp-write commands (not decoded to lamps yet):" + lamps;
+		char head[96];
+		std::snprintf(head, sizeof(head), " lamp writes (grammar refused %zu):", m_bad_led);
+		s += head + counts;
+	}
+	if (!m_lamps.empty()) {
+		std::string lit;
+		int on = 0;
+		for (const auto &e : m_lamps) {
+			const lamp &l = e.second;
+			if (l.level <= 0) continue;
+			on++;
+			char b[80];
+			std::snprintf(b, sizeof(b), " %s=%d", l.name.c_str(), l.level);
+			lit += b;
+		}
+		char head[96];
+		std::snprintf(head, sizeof(head), " lamps: %zu driven, %d on:", m_lamps.size(), on);
+		s += head + lit;
 	}
 	return s;
 }

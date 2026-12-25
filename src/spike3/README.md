@@ -318,8 +318,19 @@ Kiki has this exact version (`AC_DC_REMASTERED/0.87.0`), so its profile gives th
   2026-12-25 (20 s run with `--rest`): the boot driver test's pulses come out as Trough (8-DR-1, manual 1),
   Auto Plunger (8-DR-4, manual 2), Left Flipper (8-DR-5, manual 3), Right Flipper (8-DR-0, manual 4), Left
   Slingshot (8-DR-3, manual 5) and Right Slingshot (8-DR-2, manual 6), each fired once (the slingshots' rules
-  then cleared), Shaker Motor (1-DR-0) among them; the lamp writes (0x80-0xcf) are counted by slot, not yet
-  decoded to lamp numbers (SetLEDMultiple2's selection grammar is not implemented).
+  then cleared), Shaker Motor (1-DR-0) among them.
+- **The lamp outputs are decoded to the manual's lamps too** (`spike3_outputs.*`): inner 0x80-0xBF
+  SetLEDMultiple2 through the grammar of Kiki's `nodebus_lamp_command.c` (the pin nodes' LPC1313 parser: 96
+  channels = 12 groups of 8, the 1.43 image's strict embedded-bank form): a single index, an explicit list
+  (command bit 0x20, ended by the high bit), or grouped selectors (payload[0] bit 7: byte 1 the start/end
+  group span; short spans take endpoint masks, long spans the selector bits); brightness `cmd & 3` (all 0, all
+  255, per-channel, common) and timing `cmd & 0x1c` (per-channel, common, alternate bitmap, mixed); and 0xC0-0xCF
+  the pin node's contiguous form (first channel LE16, common time, levels or time/level pairs). The selected
+  channel is the board's LP number, which the inventory names. **Measured 2026-12-25** (16 s run, `--rest`):
+  all 243 lamp commands parsed (0 refused by the grammar); 181 lamps driven, **17 on: Coin Enable=255 and the
+  16 GI channels at 204** (Bottom/Top Left/Right GI, Lower PF Back/Front GI, Backpanel GI, Coin Door GI), the
+  inserts off at that moment (Back In Black=0, the RGB "AC/DC" opto lamps, the song lamps, the flash lamps):
+  the attract GI/coin-door lighting.
 - **The rest states come from those tables** (`spike3boot --rest`): `spike3_machine::apply_rest_states()` closes
   the switches that rest closed by Kiki's `spike3_input.c` rule (`spike3_switch_closed_at_rest`): every flipper
   end-of-stroke ("EOS"), a "Captive" opto that is not a "Captive Target", and the trough's numbered ball

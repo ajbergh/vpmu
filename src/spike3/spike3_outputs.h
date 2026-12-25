@@ -10,7 +10,10 @@
 //         [kick PWM LE16][hold level][hold PWM LE16][duration LE16][checksum] (the 0x31 config is the
 //         same in wire-format notes); short form: [cmd][driver][checksum]; 0x4D releases the driver
 //   0x41  CoilConfig/rule: [cmd][driver][checksum] clears the driver's rule; longer: its configuration
-//   0x80-0xBF  SetLEDMultiple2, 0xC0-0xCF contiguous lamp writes: counted, not decoded yet
+//   0x80-0xBF  SetLEDMultiple2 and 0xC0-0xCF the pin node's contiguous lamp writes: decoded by the
+//              grammar of Kiki's nodebus_lamp_command.c (the LPC1313 96-channel parser, 1.43's
+//              strict embedded mode): the selected channels are the board's LP numbers, which the
+//              inventory names
 //
 // The driver index is the board's DR number, which is the inventory's driver row for that board and
 // position: what it names (Trough, Auto Plunger, Left Flipper, ...) is the manual's number.
@@ -43,9 +46,20 @@ private:
 		int fires = 0, stops = 0, rules = 0, cleared = 0, level = 0, duration = 0;
 		uint64_t last_ns = 0;
 	};
+	struct lamp
+	{
+		uint16_t manual_id = 0;
+		int node = -1, bit = 0;
+		std::string name;
+		int level = 0, time = 0, updates = 0;
+		uint64_t last_ns = 0;
+	};
 	std::map<int, coil> m_coils; // by manual id
-	std::map<uint32_t, uint64_t> m_counts; // other output commands by (cmd << 8 | slot)
+	std::map<int, lamp> m_lamps; // by manual id
+	std::map<uint32_t, uint64_t> m_counts; // output commands seen, by (cmd << 8 | slot)
+	size_t m_bad_led = 0; // lamp commands the grammar refused
 	std::set<std::string> m_noted; // what was noted once
 	std::function<void (const std::string &)> m_log;
 	coil &coil_for(const spike3_inventory &inv, uint8_t slot, uint8_t index, uint64_t now_ns);
+	lamp &lamp_for(const spike3_inventory &inv, uint8_t slot, uint8_t channel, uint64_t now_ns);
 };
