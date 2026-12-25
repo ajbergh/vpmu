@@ -108,6 +108,9 @@ public:
 	spike3_hle &hle() { return m_hle; }
 	// The files as the program sees them, with what it wrote (its settings and scores among them)
 	spike3_vfs &vfs() { return m_vfs; }
+	// The end of the program image's mappings (its segments' highest address + 1): where its loaded data
+	// ends and its brk heap begins
+	uint64_t program_end() const { return m_image_end; }
 
 private:
 	struct file;
@@ -159,6 +162,7 @@ private:
 	uint64_t m_wall_base_ns = 0;
 	uint64_t m_syscalls = 0;
 	uint64_t m_text_lo = 0, m_text_hi = 0;
+	uint64_t m_image_end = 0; // the program's segments' end (all of them, data too)
 	uint64_t m_program_bias = 0; // where the program was loaded
 	std::vector<std::pair<uint64_t, uint64_t>> m_code_ranges; // every executable segment loaded, for backtraces
 	std::vector<std::unique_ptr<thread>> m_threads;

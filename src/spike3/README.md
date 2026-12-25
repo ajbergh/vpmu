@@ -263,6 +263,29 @@ Kiki has this exact version (`AC_DC_REMASTERED/0.87.0`), so its profile gives th
   (sw_id 81 = 0) and a start-button sound plays, but no new coil rule, trough pulse or flipper rule follows
   (`41/41` stays at 6, `41/40` at 28-29). The likeliest cause is the missing attract video holding the game in
   its video phase; to be re-checked once the decoder is in. Not verified.
+- **After the video decoded, START still doesn't land** (re-checked): with a credit shown ("CREDITS 1/4" on the
+  LCD), `--press 1:11` (800 ms, or 2.5 s) gives no new rule, no coil pulse; the game's mode flags
+  (`0x886710` -> `0x0010`, Kiki's "ready-for-start") are set throughout, the credit is 1. Also seen: the LCD
+  shows the red attract clip and slides 17-24 s, then **black** from 24 s until Service Minus + Service Select
+  (`0:10`, `0:8`, the Guided Setup "Save & Exit" keys Kiki documents) are pressed at 19/20 s, after which the
+  attract returns (Kiki text: on first boot with no saved NVRAM the game opens Guided Setup, its Nuklear page
+  is not drawn here: the screen is black waiting for Service Select). After that exit, coin 22 s gives CREDITS 1
+  and START 26 s still does nothing - not verified, cause unknown.
+- **The game's own device tables are found by structure** (`spike3_inventory.h/.cpp`,
+  `spike3boot --devices`, CSV on stdout): the master table (AArch64 0x50-byte records, starting at its class-0
+  "INVALID" record, which index 0 is) and the three per-class object arrays (lamp 0x28, driver 0x58, switch
+  0x40 records: manual callout u16, master index u16). The method is Kiki's `build_inventory.py`'s: the master
+  table's run of printable names; each class array as the record-aligned run that joins the most distinct class
+  records on a physical board (group maps: switches 5/6/7/8/9/10 -> 0/1/8/9/10/11, lamps/drivers 1/3/5/6 ->
+  1, 7..10 -> 8..11); banks without a board (the QR reader's 16 status "switches", group 2) stay in the array
+  but not in the rows. **Measured 2026-12-25, against Kiki's builder on the same ELFs**: AC/DC Remastered
+  0.87.0 — master 1089 records at `0x145b7e98`, switches 85 (`0x145b6540`), drivers 27 (`0x145ac5a8`), lamps 403
+  (`0x145b2600`): all 403 lamps and 27 drivers identical (name, manual, node, pin), all 85 switches identical
+  but for the cabinet callout's rendering (ours `1000+N`, Kiki's `C9`); Transformers 1.00.0 — master 977 at
+  `0x10afe4f0`, 80 switches (`0x10afccd8`), 22 drivers (`0x10af3f60`), 299 lamps (`0x10af9dd8`): all 80/22/299
+  identical. The finder also scans the program image to its data end (`spike3_linux::program_end()`, all
+  PT_LOADs: `m_text_hi` had only the executable ones, which missed the tables), by page through the host
+  pointer.
 
 ## Not done (what stops a game here, in order)
 
@@ -280,9 +303,10 @@ The full plan is in [ROADMAP.md](ROADMAP.md) (seven phases, each with its accept
    25 functions, which VPMU would provide on top of its own decoder, `spike2_h264`), GPIO (`libgpiod`, 8),
    and the small ones (libglib's 7, uuid's 7, libnl's 29, curl's 9, GStreamer's 2).
 3. **The machine's outputs and inputs**: the node boards' coil, lamp and switch commands decoded to the
-   manual's numbers, from the title's own tables (`build_inventory.py` of the Kiki project reproduces them
-   from the program for Transformers: 80 switches, 22 drivers, 157 lamps); the coil rules; the cabinet's
-   switches.
+   manual's numbers, from the title's own tables (the structure finder is in: `--devices`, AC/DC 85/27/403
+   and Transformers 80/22/299 matching Kiki's builder); rest states, the coil rules and levels, LEDs and the
+   cabinet's switches' roles, motors, the QR reader; a switch's runtime number is its master class-1
+   ordinal (ours matched AC/DC's committed profile: Start 81, Left Coin 83, Trough 1 34, Shooter Lane 36).
 4. **PinMAME's half** (`src/wpc/spike3.c`, the library's C contract), the ROM set (`make_romset`, the app's ROM
    builder with the sets' CRCs, which needs the `.sdcard-secure.raw` image read through LUKS2), the plugin's
    system script, and the supported-list entries.

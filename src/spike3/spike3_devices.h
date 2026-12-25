@@ -29,6 +29,7 @@
 #include "spike3_hle_gl.h"
 #include "spike3_hle_libs.h"
 #include "spike3_hle_video.h"
+#include "spike3_inventory.h"
 #include "spike3_linux.h"
 
 #include <array>
@@ -86,6 +87,9 @@ public:
 	// SPI channel 0), the cabinet's buttons
 	void set_switch(uint8_t slot, uint8_t input, bool closed);
 	std::string summary() const;
+	// The game's own device tables (switches, drivers, lamps), found by structure in its image, which
+	// ends at `image_end` (spike3_linux::program_end()): their manual callouts, boards and pins
+	spike3_inventory find_devices(uint64_t image_end);
 
 	// The netbridge image's CRC-32 as the bridge reports it: its .text, .rodata and .binary_info
 	// sections chained (0 when the image is not an ELF with them)
