@@ -230,6 +230,7 @@ bool spike3_gl::start(const display_config &cfg, std::function<void (const std::
 {
 	impl &s = *m_impl;
 	s.cfg = cfg;
+	s.video = cfg.video_frames;
 	s.log_fn = std::move(log);
 	s.host = s.start_host();
 	s.drm.on_show([&s](uint32_t, uint32_t fb, bool page_flip, uint64_t now_ns) { s.present(fb, page_flip, now_ns); });

@@ -6,6 +6,7 @@
 
 #include "spike3_gl_host.h"
 #include "spike3_hle_gl.h"
+#include "spike3_hle_video.h"
 
 #include <map>
 #include <set>
@@ -27,8 +28,13 @@ struct spike3_gl::impl
 		uint64_t addr = 0, device = 0, user_data = 0, destroy = 0;
 		GLuint texture = 0; // the texture the game draws this buffer's picture into (0 until it does)
 	};
-	// An EGLImage: a buffer object (0: video, or a size only), and the size the game said
-	struct image { uint64_t bo = 0; uint32_t width = 0, height = 0, plane_fd = 0, fourcc = 0; };
+	// An EGLImage: a buffer object (0: a video picture, or a size only), and the size the game said
+	struct image
+	{
+		uint64_t bo = 0;
+		uint32_t width = 0, height = 0, plane_fd = 0, fourcc = 0;
+		std::shared_ptr<const spike3_video_frames::frame> video; // the decoded picture a sentinel fd names
+	};
 
 	// A frame's readback: pixel buffers in turn, each behind a fence, so a read does not wait for the GPU
 	static constexpr int PBOS = 4;
@@ -42,6 +48,7 @@ struct spike3_gl::impl
 
 	spike3_drm &drm;
 	display_config cfg;
+	spike3_video_frames *video = nullptr;   // the clips' published pictures (cfg.video_frames)
 	std::function<void (const std::string &)> log_fn;
 	host_api api;
 	bool host = false;              // ANGLE is loaded and drawing

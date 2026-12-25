@@ -28,6 +28,7 @@
 #include "spike3_hle_av.h"
 #include "spike3_hle_gl.h"
 #include "spike3_hle_libs.h"
+#include "spike3_hle_video.h"
 #include "spike3_linux.h"
 
 #include <array>
@@ -52,6 +53,8 @@ public:
 		// The title's folder (/games/<game>): its node firmware, the netbridge and the power board's
 		// images, by name relative to it, whole
 		std::function<bool (const std::string &, std::vector<uint8_t> &)> read_file;
+		// Any file of the machine by the path the game gives (a clip: "./assets/lcd/.../*.asset")
+		std::function<bool (const std::string &, std::vector<uint8_t> &)> read_guest_file;
 		std::function<std::vector<std::string> ()> list_game_files;
 		std::vector<board> boards;
 		uint32_t display_width = 1920, display_height = 1080;
@@ -94,6 +97,7 @@ private:
 	spike3_gl m_gl;
 	spike3_audio m_audio;
 	spike3_small_libs m_small;
+	spike3_video_frames m_video_frames;
 	spike3_video_libs m_video_libs;
 	config m_cfg;
 
