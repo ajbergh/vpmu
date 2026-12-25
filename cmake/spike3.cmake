@@ -1,0 +1,75 @@
+# ---------------------------------------------------------------------------
+#  Optional Stern Spike 3 subsystem (src/spike3)
+#
+#  Stern's third SPIKE platform: the game is a dynamically linked AArch64 Linux program (Godot, on a
+#  Raspberry Pi CM4 class board). Like Spike 2 (cmake/spike2.cmake) it runs in dynarmic - here its A64
+#  frontend - with Linux emulated at the system-call level, and the libraries that drive hardware
+#  provided by the host. It shares Spike 2's dynarmic (cmake/spike2_dynarmic.cmake's patches) and, as
+#  Chicago Gaming's, needs a 64-bit build.
+#
+#  Usage in a top-level CMakeLists, after pinmame_enable_spike2():
+#      include(${CMAKE_SOURCE_DIR}/cmake/spike3.cmake)
+#      pinmame_enable_spike3(<target>)
+# ---------------------------------------------------------------------------
+
+option(PINMAME_SPIKE3 "Build the Stern Spike 3 subsystem (src/spike3)" OFF)
+
+set(_PINMAME_SPIKE3_LIST_DIR ${CMAKE_CURRENT_LIST_DIR})
+
+set(_PINMAME_SPIKE3_SOURCES
+   src/spike3/spike3_cpu.cpp
+   src/spike3/spike3_hle.cpp
+   src/spike3/spike3_linux.cpp
+   src/spike3/spike3_memory.cpp
+   src/spike3/spike3_vfs.cpp
+)
+
+function(_pinmame_spike3_add_libraries reference_target)
+   if(MSVC)
+      get_target_property(_rt ${reference_target} MSVC_RUNTIME_LIBRARY)
+      if(_rt)
+         set(CMAKE_MSVC_RUNTIME_LIBRARY "${_rt}")
+      endif()
+   endif()
+   if(NOT TARGET dynarmic)
+      message(FATAL_ERROR "PINMAME_SPIKE3 needs dynarmic: turn on PINMAME_SPIKE2 or PINMAME_CGC, which add it")
+   endif()
+   set(_srcs "")
+   foreach(_s IN LISTS _PINMAME_SPIKE3_SOURCES)
+      list(APPEND _srcs ${_PINMAME_SPIKE3_LIST_DIR}/../${_s})
+   endforeach()
+   add_library(spike3 OBJECT ${_srcs})
+   target_include_directories(spike3 BEFORE PRIVATE ${_PINMAME_SPIKE3_LIST_DIR}/../src/spike3)
+   target_link_libraries(spike3 PRIVATE dynarmic)
+   set_target_properties(spike3 PROPERTIES
+      CXX_STANDARD 20
+      CXX_STANDARD_REQUIRED ON
+      POSITION_INDEPENDENT_CODE ON
+   )
+   if(MSVC)
+      target_compile_options(spike3 PRIVATE /GR /EHsc /W3 /bigobj /Zc:__cplusplus)
+      target_compile_definitions(spike3 PRIVATE _SILENCE_CXX20_U8PATH_DEPRECATION_WARNING)
+   else()
+      target_compile_options(spike3 PRIVATE -frtti -fno-strict-aliasing -w)
+   endif()
+
+   # the standalone bring-up harness: a program of its own, built on request (target spike3boot)
+   add_executable(spike3boot EXCLUDE_FROM_ALL ${_PINMAME_SPIKE3_LIST_DIR}/../src/spike3/spike3_boot.cpp $<TARGET_OBJECTS:spike3>)
+   target_include_directories(spike3boot BEFORE PRIVATE ${_PINMAME_SPIKE3_LIST_DIR}/../src/spike3)
+   target_link_libraries(spike3boot PRIVATE dynarmic)
+   set_target_properties(spike3boot PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
+   if(MSVC)
+      target_compile_options(spike3boot PRIVATE /GR /EHsc /W3 /bigobj /Zc:__cplusplus)
+      target_compile_definitions(spike3boot PRIVATE _SILENCE_CXX20_U8PATH_DEPRECATION_WARNING)
+   endif()
+endfunction()
+
+# Attach the Spike 3 subsystem to a pinmame target. No-op unless PINMAME_SPIKE3 is ON.
+function(pinmame_enable_spike3 target)
+   if(NOT PINMAME_SPIKE3)
+      return()
+   endif()
+   if(NOT TARGET spike3)
+      _pinmame_spike3_add_libraries(${target})
+   endif()
+endfunction()

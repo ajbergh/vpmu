@@ -1074,6 +1074,14 @@ endif()
 if(TARGET pinmame_static)
    pinmame_enable_cgc(pinmame_static)
 endif()
+# --- Stern Spike 3 subsystem (src/spike3): the same dynarmic, its A64 frontend - see cmake/spike3.cmake
+include(${CMAKE_SOURCE_DIR}/cmake/spike3.cmake)
+if(TARGET pinmame_shared)
+   pinmame_enable_spike3(pinmame_shared)
+endif()
+if(TARGET pinmame_static)
+   pinmame_enable_spike3(pinmame_static)
+endif()
 
 # --- Spooky Pinball subsystem (src/spooky)
 # Off by default (-DPINMAME_SPOOKY=ON) - see cmake/spooky.cmake
