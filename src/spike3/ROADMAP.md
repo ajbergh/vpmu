@@ -25,8 +25,10 @@ emulated time with no stop, 57 flips a second of emulated time; the live speed i
 emulated time, the TAS5711 amplifier gain, `--wav`); the small libraries are in too (`spike3_hle_libs.*`:
 libglib's threads and main loop through the program's pthread_create, GStreamer's two calls, libgpiod's
 gpiochip1 lines 3/7 accepted, libnl and libcurl failing cleanly with no network, popen/system refused and the
-game coping; empty satellites for gobject and gst-*). Video (libavcodec/libavformat/libavutil: the HEVC/H.264
-clips) remains - AC/DC's LCD turns black when its attract clip cannot be decoded.
+game coping; empty satellites for gobject and gst-*). Video started (`spike3_hle_av.*`): stand-ins for
+libavformat/libavcodec/libavutil log and refuse for now; the probe found the clip path, that the attract clip
+is HEVC (`hev1`), and that the card's FFmpeg fails for want of a V4L2 device. The demuxer/decoder (frames as
+DRM prime buffers or RGBA into the game's external texture) remain - AC/DC's LCD is black from ~26 s until then.
 
 **Phase 3 started 2026-12-25 (AC/DC Remastered 0.87.0, a Kiki version)**: the title's boards now come from
 `spike3_titles.h` (the Kiki profiles' nodebus slots, checked against the `.hex` files); with AC/DC's own six
