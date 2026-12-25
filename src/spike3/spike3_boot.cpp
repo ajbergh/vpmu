@@ -126,6 +126,14 @@ int main(int argc, char **argv)
 	spike3_machine::config mcfg;
 	mcfg.log = [](const std::string &line) { std::fprintf(stderr, "[spike3] %s\n", line.c_str()); };
 	mcfg.read_file = [&](const std::string &name, std::vector<uint8_t> &out) { out = read_host_file(game_dir + "/" + name); return !out.empty(); };
+	// any file of the machine by the path the game gives: the clips are "./assets/lcd/..." below the title's folder
+	mcfg.read_guest_file = [&root, &title](const std::string &path, std::vector<uint8_t> &out) {
+		auto attempt = [&](const std::string &candidate) { if (out.empty()) out = read_host_file(candidate); return !out.empty(); };
+		if (!path.empty() && path[0] == '/') return attempt(root + path) || attempt(root + "/games" + path);
+		std::string rel = path;
+		while (rel.rfind("./", 0) == 0) rel = rel.substr(2);
+		return attempt(root + "/games/" + title + "/" + rel) || attempt(root + "/" + rel);
+	};
 	mcfg.list_game_files = [&]() {
 		std::vector<std::string> names;
 		std::error_code ec;

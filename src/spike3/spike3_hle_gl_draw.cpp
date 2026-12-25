@@ -75,15 +75,27 @@ void spike3_gl::impl::add_gles_draw(std::vector<std::pair<std::string, spike3_hl
 		if (host) gl(c).glUniformMatrix4fv(GLint(c.x(0)), GLsizei(c.x(1)), GLboolean(c.x(2)), ptr_as<const GLfloat>(c, c.x(3), 64 * c.x(1)));
 	});
 	add("glShaderSource", [this](call &c) {
-		// (shader, count, const char *const *strings, const GLint *lengths): the strings are 64-bit guest pointers
+		// (shader, count, const char *const *strings, const GLint *lengths): the strings are 64-bit guest
+		// pointers. The board's shaders sample the video's dma-buf pictures through `samplerExternalOES`
+		// (GL_OES_EGL_image_external); here such a texture is a plain 2D one (spike3_hle_gl_image.cpp
+		// uploads its pixels as RGBA), so the sampler is handed on as `sampler2D`
 		if (!host) return;
 		const uint64_t count = c.x(1);
-		std::vector<const char *> strings(count);
+		std::vector<std::string> storage;
+		std::vector<const char *> strings;
+		storage.reserve(size_t(count));
+		strings.reserve(size_t(count));
+		static const std::string EXTERNAL = "samplerExternalOES", PLAIN = "sampler2D";
 		for (uint64_t i = 0; i < count; i++) {
 			uint64_t p = 0;
 			c.mem().get(c.x(2) + 8 * i, p);
-			strings[i] = static_cast<const char *>(ptr(c, p));
+			const char *s = p ? static_cast<const char *>(ptr(c, p)) : nullptr;
+			if (!s) { storage.emplace_back(); strings.push_back(""); continue; }
+			std::string text(s);
+			for (size_t at = 0; (at = text.find(EXTERNAL, at)) != std::string::npos; at += PLAIN.size()) text.replace(at, EXTERNAL.size(), PLAIN);
+			storage.push_back(std::move(text));
 		}
+		for (size_t i = 0; i < storage.size(); i++) strings.push_back(storage[i].c_str());
 		gl(c).glShaderSource(GLuint(c.x(0)), GLsizei(count), strings.data(), ptr_as<const GLint>(c, c.x(3), 4 * count));
 	});
 	add_gles_queries(fns);

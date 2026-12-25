@@ -33,6 +33,8 @@
 #include <string>
 #include <vector>
 
+class spike3_video_frames;
+
 class spike3_gl
 {
 public:
@@ -49,6 +51,9 @@ public:
 		// where it can be: it must stay writable at a stable address until emulation stops
 		std::span<uint8_t> lcd_storage;
 		bool bgra = false;
+		// The decoded video clips' pictures: an EGLImage of a dma-buf that is one of these (not a GBM
+		// buffer object) is uploaded from its pixels (spike3_hle_video.h)
+		spike3_video_frames *video_frames = nullptr;
 	};
 
 	explicit spike3_gl(spike3_drm &drm);

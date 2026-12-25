@@ -74,13 +74,15 @@ void spike3_machine::start(const config &cfg)
 	std::memset(m_node_frames, 0, sizeof(m_node_frames));
 	for (auto &row : m_inputs) std::memset(row, 0xff, sizeof(row)); // every switch open
 	m_drm.start(cfg.display_width, cfg.display_height, 60);
+	m_video_frames.clear();
 	spike3_gl::display_config display = cfg.display;
 	display.lcd_width = cfg.display_width;
 	display.lcd_height = cfg.display_height;
+	display.video_frames = &m_video_frames;
 	m_gl.start(display, cfg.log);
 	m_audio.start(cfg.log);
 	m_small.start(cfg.log);
-	m_video_libs.start(cfg.log);
+	m_video_libs.start(cfg.log, cfg.read_guest_file, &m_video_frames);
 
 	// the netbridge's image: its CRC and version, as the bridge reports them
 	std::vector<uint8_t> elf, text;

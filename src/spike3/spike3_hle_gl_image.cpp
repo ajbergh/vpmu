@@ -74,8 +74,12 @@ void spike3_gl::impl::add_egl_contexts(std::vector<std::pair<std::string, spike3
 			const buffer_object &bo = bos[img.bo];
 			if (!img.width) img.width = bo.width;
 			if (!img.height) img.height = bo.height;
+		} else if (img.plane_fd && video && (img.video = video->find(img.plane_fd))) {
+			// a decoded clip's picture (spike3_hle_video.h): the descriptor's fd is its sentinel number
+			if (!img.width) img.width = img.video->width;
+			if (!img.height) img.height = img.video->height;
 		} else {
-			note_once("image-video", "gl: an EGLImage of a descriptor that is no buffer object's (a video frame): " + std::to_string(img.width) + "x" + std::to_string(img.height));
+			note_once("image-video", "gl: an EGLImage of a descriptor that is no buffer object's and no video picture's: " + std::to_string(img.width) + "x" + std::to_string(img.height));
 		}
 		const uint64_t handle = next_image += 8; // monotonic: the game skips a rebind of the image it bound last
 		images[handle] = img;
@@ -101,7 +105,11 @@ void spike3_gl::impl::add_egl_contexts(std::vector<std::pair<std::string, spike3
 		GLint unpack = 0;
 		a.glGetIntegerv(GL_PIXEL_UNPACK_BUFFER_BINDING, &unpack);
 		if (unpack) a.glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
-		a.glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, GLsizei(img.width), GLsizei(img.height), 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+		// a video picture's pixels go up as they are (RGBA, DRM fourcc ABGR8888); a buffer object's
+		// texture is the game's to draw into
+		const void *pixels = img.video ? static_cast<const void *>(img.video->pixels.data()) : nullptr;
+		a.glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, GLsizei(img.width), GLsizei(img.height), 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+		if (img.video) note_once("video-upload", "gl: a decoded video picture (" + std::to_string(img.width) + "x" + std::to_string(img.height) + ") uploaded to a texture");
 		if (unpack) a.glBindBuffer(GL_PIXEL_UNPACK_BUFFER, GLuint(unpack));
 		if (img.bo) bos[img.bo].texture = GLuint(tex);
 	});
