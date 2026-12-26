@@ -5,7 +5,7 @@ Barrels of Fun's and Pinball Brothers' machines in Visual Pinball X, as a plugin
 emulator framework and libpinmame) with only these machines: no other PinMAME game, CPU or sound chip. VPX's own
 PinMAME keeps running every other machine.
 
-An [experimental SPIKE 3 build](src/spike3/README.md) is available from source for extracted games.
+An [experimental SPIKE 3 build](src/spike3/README.md) is available from source for self-contained ROM sets (extracted folders also work).
 
 VPMU is part of VPMUnleashed, an unofficial derivative of PinMAME. It is not affiliated with the PinMAME team, and not
 made, approved or supported by them, nor by any pinball manufacturer.

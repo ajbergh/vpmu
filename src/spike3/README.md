@@ -48,13 +48,14 @@ the flippers.
 
 ## Using extracted games
 
-A set is named as Spike 2's are: the title, the version's major and two-digit minor, `h` for a Limited or Premium Edition, no suffix for a Pro and `e` for a Home Edition (e.g. `pokemon_087h`, `fallout_080`, `acdr_087h`, `swars_097h`, `tfmt_100h`, `twdr_093h`). Add a game and `import_root.py` link the extracted filesystem under the set's name.
+A set is named as Spike 2's are: the title, the version's major and two-digit minor, `h` for a Limited or Premium Edition, no suffix for a Pro and `e` for a Home Edition (e.g. `pokemon_087h`, `fallout_080`, `acdr_087h`, `swars_097h`, `tfmt_100h`, `twdr_093h`). Add a game and `import_root.py` build the extracted filesystem as one self-contained stored zip, `<set>.zip`, in the PinMAME `roms` folder, like Spike 2's sets. The zip is stored (not compressed), ZIP64 when over 4 GB, and contains the extracted root files under their paths (`games/<title>/...`, `lib/...`, `usr/...`); it is mapped whole and read on demand, so nothing is extracted when the set starts. An extracted folder or junction is still accepted for development.
 
-1. Use your own complete extracted filesystem. For example, set `SPIKE3_IMAGES` to the directory
-   containing `ac_dc_remastered-0.87.0/games/ac_dc_remastered/game`. Alternatively put the
-   filesystem under `roms/acdr_087h/`. Keep all sibling files and directories.
-   Availability checks for the executable. Startup verifies the executable digest when known.
-   An empty digest in the set list means the release is unverified.
+1. Use your own complete extracted filesystem. Add a game (or `import_root.py --roms`) writes
+   `roms/<set>.zip`. Alternatively set `SPIKE3_IMAGES` to a directory containing
+   `ac_dc_remastered-0.87.0/games/ac_dc_remastered/game` (or `ac_dc_remastered-0.87.0.zip`), or
+   put a test filesystem under `roms/acdr_087h/`. Keep all sibling files and directories when using
+   a folder. Availability checks for the executable; startup verifies the executable digest when
+   known. An empty digest in the set list means the release is unverified.
 2. On Windows point `SPIKE3_ANGLE` at the directory containing libEGL and libGLESv2 and
    `SPIKE3_FFMPEG` at a compatible local FFmpeg runtime. No game or decoder is bundled.
 3. Use VPMU.Controller and the set ID for cGameName (e.g. `pokemon_087h`). The plugin can discover a table's
@@ -92,9 +93,12 @@ and VPX. A save from before this (the written files alone, `S1NV`) still loads; 
 ### Importing a local extraction
 
 Run `python scripts/spike3/import_root.py ROOT` from the repository to identify a root by
-its known executable digest. Append `--roms ROM_DIRECTORY` to register a link named for the set.
-Keep the original root in place. The command rejects unknown or ambiguous images and existing
-destinations. It does not validate the assets or convert raw cards.
+its known executable digest. Append `--roms ROM_DIRECTORY` to build the self-contained stored zip
+`<set>.zip` there (ZIP64 when over 4 GB); internal junctions and symlinks are followed, and empty
+directories are kept. `--link` creates the old directory junction instead. The command rejects
+unknown or ambiguous images and existing destinations. It does not validate the assets or convert
+raw cards. The extracted root is left untouched; the app removes its own extracted copy after the
+zip is built.
 
 ### Pok�mon LE 0.87.0 in VPX 10.9
 
@@ -114,7 +118,7 @@ The installed Kiki dispatcher reported no installed system for this version.
 
 ### Windows x64 host regression check
 
-Run in a fresh working directory with `SPIKE3_IMAGES` set, or with a test `roms/<set>` directory.
+Run in a fresh working directory with `SPIKE3_IMAGES` set, or with a test `roms/<set>.zip` (or a legacy `roms/<set>` directory).
 Pass absolute paths for the script and DLL. Use one process per set.
 
 ```powershell

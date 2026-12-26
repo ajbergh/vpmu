@@ -1610,44 +1610,46 @@ constexpr Spike3Set spike3_sets[] = {
 #undef S3_SET
 };
 
-// Keep the extracted filesystem intact, including its internal junctions.
-void link_root(const fs::path& root, const fs::path& target)
+// Every regular file under an extracted SPIKE 3 root, under its path below the root. Symlinks and
+// junctions are followed (a set zip is self-contained: lib64/..., games/data/... must be present too);
+// an ancestor already on the walk's stack is skipped so a link loop cannot recur.
+void collect_spike3_files(const fs::path& dir, const std::string& prefix,
+   std::vector<std::pair<std::string, fs::path>>& out, std::vector<fs::path>& ancestors)
 {
-#ifdef _WIN32
-   const std::wstring path = root.native();
-   if (path.size() < 2 || path.size() > 4000 || path[1] != L':')
-      throw BuildError("Choose a SPIKE 3 folder on a local drive.");
-   const std::wstring substitute = L"\\??\\" + path;
-   // Mount point reparse buffer with two NUL-terminated UTF-16 paths.
-   const WORD sub = static_cast<WORD>(substitute.size() * sizeof(wchar_t));
-   const WORD print = static_cast<WORD>(path.size() * sizeof(wchar_t));
-   std::vector<WORD> data(8 + substitute.size() + path.size() + 2);
-   data[0] = IO_REPARSE_TAG_MOUNT_POINT & 0xffff;
-   data[1] = IO_REPARSE_TAG_MOUNT_POINT >> 16;
-   data[2] = 12 + sub + print;
-   data[5] = sub;
-   data[6] = sub + 2;
-   data[7] = print;
-   std::memcpy(data.data() + 8, substitute.data(), sub);
-   std::memcpy(data.data() + 9 + substitute.size(), path.data(), print);
-   if (!fs::create_directory(target))
-      throw BuildError("Destination already exists: " + u8(target));
-   HANDLE h = CreateFileW(target.c_str(), GENERIC_WRITE, 0, nullptr, OPEN_EXISTING,
-      FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, nullptr);
-   DWORD returned = 0;
-   const bool ok = h != INVALID_HANDLE_VALUE && DeviceIoControl(h, FSCTL_SET_REPARSE_POINT,
-      data.data(), static_cast<DWORD>(data.size() * sizeof(WORD)), nullptr, 0, &returned, nullptr);
-   const DWORD error = GetLastError();
-   if (h != INVALID_HANDLE_VALUE)
-      CloseHandle(h);
-   if (!ok)
+   std::error_code ec;
+   std::vector<fs::directory_entry> entries;
+   for (fs::directory_iterator it(dir, fs::directory_options::skip_permission_denied, ec), end; !ec && it != end; it.increment(ec))
+      entries.push_back(*it);
+   std::sort(entries.begin(), entries.end(), [](const fs::directory_entry& a, const fs::directory_entry& b) {
+      return sort_less_ci(name_of(a.path()), name_of(b.path()));
+   });
+   bool any = false;
+   for (const auto& entry : entries)
    {
-      RemoveDirectoryW(target.c_str());
-      throw BuildError("Cannot create SPIKE 3 junction in " + u8(target) + " (Windows error " + std::to_string(error) + ").");
+      std::error_code se;
+      const fs::file_status st = fs::status(entry.path(), se); // follows symlinks and junctions
+      if (se)
+         continue;
+      const std::string name = name_of(entry.path());
+      const std::string rel = prefix.empty() ? name : prefix + "/" + name;
+      if (fs::is_directory(st))
+      {
+         const fs::path canon = fs::canonical(entry.path(), se);
+         if (se || std::find(ancestors.begin(), ancestors.end(), canon) != ancestors.end())
+            continue;
+         ancestors.push_back(canon);
+         collect_spike3_files(entry.path(), rel, out, ancestors);
+         ancestors.pop_back();
+         any = true;
+      }
+      else if (fs::is_regular_file(st))
+      {
+         out.emplace_back(rel, entry.path());
+         any = true;
+      }
    }
-#else
-   fs::create_directory_symlink(root, target);
-#endif
+   if (!any && !prefix.empty())
+      out.emplace_back(prefix + "/", fs::path());
 }
 
 void find_in(const fs::path& folder, std::vector<fs::path>& found)
@@ -2193,7 +2195,13 @@ except SystemExit as e:
          if (status || sent != key.size())
             throw BuildError("SPIKE 3 extraction failed. Check the card, key, Python dependencies and free space in " + u8(images));
          say("Extracted SPIKE 3 game to " + u8(dest));
-         return install_spike3(dest, card, out_dir);
+         const std::string made = install_spike3(dest, card, out_dir);
+         std::error_code removed;
+         if (made.size() > 4 && made.compare(made.size() - 4, 4, ".zip") == 0) {
+            fs::remove_all(dest, removed);
+            if (!removed) say("Removed the extracted SPIKE 3 copy " + u8(dest) + "; the ROM set is self-contained.");
+         }
+         return made;
       }
    }
 #endif
@@ -2264,18 +2272,48 @@ std::string Builder::install_spike3(const fs::path& source, const std::string& c
       if (p == p.root_path())
          break;
    }
+   const auto old_folder = dir / id;
+   if (fs::exists(fs::symlink_status(old_folder)))
+      throw BuildError("Replace the linked SPIKE 3 folder " + u8(old_folder) + " with a self-contained zip set: remove it first.");
    check();
-   fs::create_directories(dir);
-   const auto target = dir / id;
-   if (fs::exists(fs::symlink_status(target)))
+   stage("Collecting SPIKE 3 files", -1);
+   std::vector<std::pair<std::string, fs::path>> walked;
+   std::vector<fs::path> ancestors;
+   std::error_code ce;
+   if (const auto canon = fs::canonical(root, ce); !ce) ancestors.push_back(canon);
+   collect_spike3_files(root, "", walked, ancestors);
+   std::sort(walked.begin(), walked.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+   if (walked.empty())
+      throw BuildError("The SPIKE 3 filesystem has no files.");
+   std::vector<std::shared_ptr<FoundFile>> files;
+   m_inputs.clear();
+   int64_t total = 0;
+   for (const auto& [rel, host] : walked)
    {
-      if (keep_existing)
-         throw SetSkipped(id + " already exists.");
-      throw BuildError("Keeping existing set " + u8(target));
+      check();
+      auto f = std::make_shared<FoundFile>();
+      f->name = rel;
+      f->source = 0;
+      if (host.empty()) { // an empty directory the guest may list
+         f->size = 0;
+         f->input = 0;
+      } else {
+         std::error_code se;
+         const auto length = fs::file_size(host, se);
+         if (se)
+            throw BuildError("Cannot read " + u8(host) + ": " + se.message());
+         f->size = int64_t(length);
+         f->input = int(m_inputs.size());
+         m_inputs.push_back([host]() { return std::make_unique<ForwardReader>(open_file_stream(host)); });
+         total += int64_t(length);
+      }
+      files.push_back(std::move(f));
    }
-   link_root(root, target);
-   say("Linked SPIKE 3 " + id + " to " + u8(root) + ". Keep this folder in place.");
-   return u8(target);
+   say("Packaging SPIKE 3 " + id + " ROM set: " + std::to_string(files.size()) + " files, " + gigabytes(total));
+   stage("Building SPIKE 3 ROM set", -1);
+   const std::string made = write_zip(out_dir, id, files, [](OutFile&) { return std::string(); });
+   say("Built SPIKE 3 " + id + " ROM set at " + made + ".");
+   return made;
 }
 
 std::string Builder::build_one(const std::vector<fs::path>& inputs, const fs::path& out_dir)

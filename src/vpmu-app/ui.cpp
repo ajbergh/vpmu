@@ -953,7 +953,7 @@ constexpr bool on_windows = false;
 const Choice choices[] = {
    { "Stern SPIKE 1", "the SD-card image (.iso.zip, .iso), a card dump (.bin, .img, .raw, .7z) or an update package (.spk)", nullptr, false },
    { "Stern SPIKE 2", "the SD-card image (.sdcard.raw.zip) or a card dump (.bin, .img, .raw, .7z)", nullptr, false },
-   { "Stern SPIKE 3", "Folder... links a readable card folder containing games and lib. Keep it in place.", "Choose a .sdcard-secure.raw.zip or .sdcard-secure.raw and click Build to enter the key on Windows.", false },
+   { "Stern SPIKE 3", "Folder... builds a self-contained ROM set zip from a readable card folder containing games and lib.", "Choose a .sdcard-secure.raw.zip or .sdcard-secure.raw and click Build to enter the key on Windows.", false },
    { "Chicago Gaming", "the game's software, the card image in it, or a dump of the machine's eMMC",
      "Pulp Fiction, Cactus Canyon, Medieval Madness, Attack From Mars, Monster Bash", false },
    { "Pedretti Gaming", "any one of the game's files: the others are found beside it", "FunHouse 2.0, Whirlwind: Total Chaos", false },
@@ -1115,7 +1115,7 @@ void App::draw_add_game()
                          "A set already in the roms folder is kept, and a stopped build goes on where it left off.");
    if (rombuild::Builder::spike3_card(path_u8(m_software)))
    {
-      ImGui::TextWrapped("Encrypted SPIKE 3 card. On Windows, click Build to enter your key or link a readable folder below.");
+      ImGui::TextWrapped("Encrypted SPIKE 3 card. On Windows, click Build to enter your key or choose a readable card folder below to build a self-contained ROM set zip.");
       if (ImGui::Button("Choose extracted folder...") && m_picker)
          m_picker(Pick::Folder, [box = m_picked, card = std::string(m_software)](std::vector<std::string> paths) {
             if (paths.empty())

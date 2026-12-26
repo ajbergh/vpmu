@@ -4,6 +4,7 @@
 // kernel uptime, so the inventory deadline is relative to os.start().
 #include "spike3_public.h"
 #include "spike3_root.h"
+#include "spike3_set.h"
 #include "spike3_patches.h"
 #include "spike3_cpu.h"
 #include "spike3_memory.h"
@@ -45,6 +46,7 @@ std::string angle()
 }
 
 struct session {
+	spike3_set set; // first: its zip mapping outlives the machine that reads it
 	spike3_memory mem;
 	spike3_cpu cpu{mem};
 	spike3_linux os{cpu, mem};
@@ -58,9 +60,11 @@ struct session {
 std::unique_ptr<session> active;
 std::string table_images;
 
-bool matches(const std::string &path, const profile &p)
+bool matches(const std::string &path, const profile &p, const spike3_set *set = nullptr)
 {
-	auto file = spike3_root::read_host_file(path);
+	std::vector<uint8_t> file;
+	if (set) { if (!set->read(path, file)) return false; }
+	else file = spike3_root::read_host_file(path);
 	if (file.empty()) return false;
 
 	uint8_t hash[32];
@@ -84,8 +88,12 @@ const profile *resolve(const char *set, const char *root, std::string &base)
 	if (base.empty()) {
 		const char *images = table_images.empty() ? std::getenv("SPIKE3_IMAGES") : table_images.c_str();
 		if (!images || !*images) return nullptr;
-		base = std::string(images) + "/" + p->stem + "-" + p->version;
-		if (!std::filesystem::exists(base)) base = std::string(images) + "/" + p->folder + "-" + p->version;
+		const std::string stem = std::string(images) + "/" + p->stem + "-" + p->version;
+		const std::string folder = std::string(images) + "/" + p->folder + "-" + p->version;
+		base = stem;
+		if (!std::filesystem::exists(base)) base = folder;
+		if (!std::filesystem::exists(base)) base = stem + ".zip";
+		if (!std::filesystem::exists(base)) base = folder + ".zip";
 	}
 	return p;
 }
@@ -100,7 +108,13 @@ int s3_present(const char *set, const char *root)
 try {
 	std::string base;
 	const auto *p = resolve(set, root, base);
-	return p && std::filesystem::is_regular_file(base + "/games/" + p->folder + "/game");
+	if (!p) return 0;
+	std::error_code ec;
+	if (std::filesystem::is_directory(base, ec))
+		return std::filesystem::is_regular_file(base + "/games/" + p->folder + "/game", ec) ? 1 : 0;
+	spike3_set zip;
+	std::string error;
+	return zip.open(base, error) && zip.is_file(std::string("/games/") + p->folder + "/game") ? 1 : 0;
 } catch (const std::exception &) { return 0; }
 
 int s3_start(const char *set, const char *root, const uint8_t *nv, unsigned size, void (*log_line)(const char *))
@@ -108,17 +122,25 @@ try {
 	if (active) return 0;
 	std::string base;
 	const auto *p = resolve(set, root, base);
-	if (!p) { log_line("Missing extracted Spike 3 ROM folder or SPIKE3_IMAGES"); return 0; }
-	const std::string game = std::string("/games/") + p->folder + "/game";
-	if (!matches(base + game, *p)) { log_line("Missing game or executable hash mismatch"); return 0; }
-	if (!*p->digest) log_line("No executable hash available for this release. Version unverified.");
+	if (!p) { log_line("Missing SPIKE 3 ROM set (folder or zip) or SPIKE3_IMAGES"); return 0; }
 	auto owned = std::make_unique<session>();
 	session &s = *owned;
 	s.log = log_line;
+	const std::string game = std::string("/games/") + p->folder + "/game";
+	std::error_code ec;
+	const bool folder = std::filesystem::is_directory(base, ec);
+	if (folder) {
+		if (!matches(base + game, *p)) { log_line("Missing game or executable hash mismatch"); return 0; }
+	} else {
+		std::string error;
+		if (!s.set.open(base, error)) { log_line(error.c_str()); return 0; }
+		if (!matches(game, *p, &s.set)) { log_line("Missing game or executable hash mismatch"); return 0; }
+	}
+	if (!*p->digest) log_line("No executable hash available for this release. Version unverified.");
 	if (!s.mem.ok()) { log_line("Guest address space unavailable"); return 0; }
 	spike3_machine::config board;
 	spike3_linux::config cfg;
-	spike3_root::configure(board, cfg, base, p->folder, game, "000000", p->version);
+	spike3_root::configure(board, cfg, base, p->folder, game, "000000", p->version, folder ? nullptr : &s.set);
 	board.boards = spike3_titles::boards_for(p->folder, p->large, p->version);
 	cfg.log = board.log = [log_line](const std::string &msg) { log_line(msg.c_str()); };
 	s.pixels.resize(S3_WIDTH * S3_HEIGHT * 4);

@@ -2,6 +2,7 @@
 
 #include "spike3_root.h"
 #include "spike3_profiles.h"
+#include "spike3_set.h"
 
 #include <cstdio>
 #include <filesystem>
@@ -24,8 +25,27 @@ std::vector<uint8_t> read_host_file(const std::string &path)
 
 void configure(spike3_machine::config &mcfg, spike3_linux::config &cfg, const std::string &root,
 	const std::string &title, const std::string &game, const std::string &hostname,
-	const std::string &version)
+	const std::string &version, const spike3_set *set)
 {
+	if (set) {
+		// A self-contained stored zip set: its entries are the root filesystem's paths
+		// (games/<folder>/..., lib/..., usr/...), which the guest sees by their absolute paths.
+		const std::string game_guest = "/games/" + title;
+		mcfg.read_file = [set, game_guest](const std::string &name, std::vector<uint8_t> &out) {
+			return set->read(game_guest + "/" + name, out);
+		};
+		mcfg.read_guest_file = [set, title](const std::string &path, std::vector<uint8_t> &out) {
+			if (path.find("..") != std::string::npos || path.find_first_of(":\\") != std::string::npos) return false;
+			if (!path.empty() && path[0] == '/') return set->read(path, out) || set->read("/games" + path, out);
+			std::string rel = path;
+			while (rel.rfind("./", 0) == 0) rel = rel.substr(2);
+			return set->read("/games/" + title + "/" + rel, out) || set->read("/" + rel, out);
+		};
+		mcfg.list_game_files = [set, game_guest]() { return set->list(game_guest); };
+		cfg.root.clear();
+		for (const auto &e : set->entries())
+			cfg.files.push_back({ spike3_set::guest_path(e.name), e.data, e.size, e.resolve });
+	} else {
 	const std::string game_dir = root + "/games/" + title;
 	mcfg.read_file = [game_dir](const std::string &name, std::vector<uint8_t> &out) { out = read_host_file(game_dir + "/" + name); return !out.empty(); };
 	// any file of the machine by the path the game gives: the clips are "./assets/lcd/..." below the title's folder
@@ -44,6 +64,8 @@ void configure(spike3_machine::config &mcfg, spike3_linux::config &cfg, const st
 		for (const auto &e : std::filesystem::directory_iterator(game_dir, ec)) names.push_back(e.path().filename().string());
 		return names;
 	};
+	cfg.root = root;
+	}
 	// the title's boards (slot, chip, firmware family): what its cabinet holds (spike3_titles.h)
 	mcfg.boards = spike3_titles::boards_for(title, false, version);
 	// the profile's rest and held-driver facts (spike3_profiles.h)
@@ -54,7 +76,6 @@ void configure(spike3_machine::config &mcfg, spike3_linux::config &cfg, const st
 	mcfg.version = version;
 	mcfg.secondary_width = facts.secondary_width;
 	mcfg.secondary_height = facts.secondary_height;
-	cfg.root = root;
 	cfg.executable = game;
 	cfg.directory = "/games";
 	cfg.environment = {
@@ -67,6 +88,7 @@ void configure(spike3_machine::config &mcfg, spike3_linux::config &cfg, const st
 		"GAMES_RESTARTS_PATH=/tmp/game_restarts", "CONNECTIVITY_CACHE_CLEARED=/tmp/connectivity_cache_cleared",
 	};
 	cfg.directories = { "/tmp", "/run", "/dev/shm", "/data", "/connectivity", "/var/tmp", "/tmp/kiki/home" };
+	if (set) for (const std::string &d : set->directories()) cfg.directories.push_back(d);
 }
 
 } // namespace spike3_root

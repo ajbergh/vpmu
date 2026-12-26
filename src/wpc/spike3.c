@@ -219,12 +219,19 @@ static int spike3_sh_start(const struct MachineSound *msound)
 }
 static struct CustomSound_interface spike3_sndInt = { spike3_sh_start, NULL, NULL };
 
+/* The ROM set on PinMAME's ROM path, where PinMAME's loader looks: the folder <set>/,
+   else <set>.zip (a self-contained stored zip like Spike 2's) */
 static void find_root(const char *name, char *root, int size)
 {
+	char zip[128];
 	int i;
-	for (i = 0; i < osd_get_path_count(FILETYPE_ROM); ++i)
+	snprintf(zip, sizeof(zip), "%s.zip", name);
+	for (i = 0; i < osd_get_path_count(FILETYPE_ROM); ++i) {
 		if (osd_get_path_info(FILETYPE_ROM, i, name) == PATH_IS_DIRECTORY &&
 			!osd_get_full_path(FILETYPE_ROM, i, name, root, size)) break;
+		if (osd_get_path_info(FILETYPE_ROM, i, zip) == PATH_IS_FILE &&
+			!osd_get_full_path(FILETYPE_ROM, i, zip, root, size)) break;
+	}
 }
 
 int spike3_available(const char *name)

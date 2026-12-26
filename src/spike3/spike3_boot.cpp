@@ -2,7 +2,7 @@
 
 // PinMAME Spike 3 subsystem - the standalone bring-up harness
 //
-//     spike3boot --root <extracted root, with the title's folder under games/> [--game /games/<name>/game]
+//     spike3boot --root <extracted root or ROM set zip> [--game /games/<name>/game]
 //                [--seconds <s>] [--trace] [--trace-hle] [--hostname <name>]
 //                [--gl <ANGLE directory> [--frames <directory>] [--frame-ms <ms>]] [--wav <file>]
 //                [--rest] [--serve] [--press <slot>:<input>[@<seconds>[:<hold_ms>]],...]
@@ -22,6 +22,7 @@
 #include "spike3_patches.h"
 #include "spike3_png.h"
 #include "spike3_root.h"
+#include "spike3_set.h"
 
 #include <chrono>
 #include <filesystem>
@@ -362,9 +363,15 @@ int main(int argc, char **argv)
 		else if (a == "--window") window = true;
 		else { std::fprintf(stderr, "unknown option %s\n", a.c_str()); return 2; }
 	}
-	if (root.empty()) { std::fprintf(stderr, "spike3boot --root <dir> [--game <guest path>] [--version <ver>] [--seconds N] [--trace] [--trace-hle]\n"); return 2; }
+	if (root.empty()) { std::fprintf(stderr, "spike3boot --root <extracted dir or ROM set zip> [--game <guest path>] [--version <ver>] [--seconds N] [--trace] [--trace-hle]\n"); return 2; }
 	if (game.empty()) game = "/games/game";
 
+	spike3_set set; // first: its zip mapping outlives the machine that reads it
+	const bool zipped = !std::filesystem::is_directory(root);
+	if (zipped) {
+		std::string error;
+		if (!set.open(root, error)) { std::fprintf(stderr, "%s\n", error.c_str()); return 1; }
+	}
 	spike3_memory mem;
 	if (!mem.ok()) { std::fprintf(stderr, "the host would not reserve the guest's address space\n"); return 1; }
 	spike3_cpu cpu(mem);
@@ -378,7 +385,8 @@ int main(int argc, char **argv)
 	const std::string title = game.substr(game.find("/games/") == 0 ? 7 : 0, game.rfind('/') - (game.find("/games/") == 0 ? 7 : 0));
 	spike3_machine::config mcfg;
 	spike3_linux::config cfg;
-	spike3_root::configure(mcfg, cfg, root, title, game, hostname, version);
+	spike3_root::configure(mcfg, cfg, root, title, game, hostname, version, zipped ? &set : nullptr);
+	if (zipped) std::fprintf(stderr, "[spike3] set: %zu files, %.2f GB from %s\n", set.entries().size(), double(set.total()) / (1u << 30), root.c_str());
 	mcfg.log = [](const std::string &line) { std::fprintf(stderr, "[spike3] %s\n", line.c_str()); };
 	// the LCD: frames to PNG files, one every frame_ms of emulated time; or, with --window, every frame
 	// in a window
