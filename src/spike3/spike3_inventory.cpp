@@ -161,49 +161,46 @@ struct array_hit
 	}
 };
 
-// Scores a run of records as a class's object array: the longest stretch whose callouts look like
-// callouts (a decorative bank with no physical board stays in), most records joining a class master
-// record on a physical board, non-zero near-unique callouts
-bool score_array(const master_table &m, int cls, const std::vector<uint16_t> &manual, const std::vector<uint16_t> &mi,
-	std::vector<uint16_t> &manual_out, std::vector<uint16_t> &mi_out, size_t &trim_offset, int &distinct, int &on_node)
+// Score all suffixes of a run in a single reverse pass. A repeated pattern
+// in Pokemon LE 0.87.0 looks like thousands of device records. Rewalking
+// from each candidate used to take over 30 seconds before the first poll.
+void score_run(const master_table &m, int cls, const class_layout &layout, uint64_t start,
+	const std::vector<uint16_t> &manual, const std::vector<uint16_t> &mi, array_hit &best)
 {
-	const size_t n = mi.size();
-	if (n < 5) return false;
-	auto excluded = [&](uint16_t idx) { return idx < m.count && m.cls[idx] == cls && node_of(cls, m.group[idx]) < 0; };
-	size_t best_i = 0, best_j = 0;
-	for (size_t i = 0; i < n;) {
-		if (manual[i] > CALLOUT_MAX && !excluded(mi[i])) { i++; continue; }
-		size_t j = i + 1;
-		while (j < n) {
-			if (manual[j] > CALLOUT_MAX && !excluded(mi[j])) break;
-			j++;
+	std::set<uint16_t> distinct, callouts;
+	int on_node = 0, nonzero = 0;
+	size_t end = mi.size(), first = end, last = end;
+	for (size_t i = end; i-- > 0;) {
+		if (node_of(cls, m.group[mi[i]]) >= 0) {
+			if (manual[i] > CALLOUT_MAX) {
+				end = i;
+				distinct.clear();
+				callouts.clear();
+				on_node = nonzero = 0;
+				continue;
+			}
+			on_node++;
+			distinct.insert(mi[i]);
+			if (manual[i]) { nonzero++; callouts.insert(manual[i]); }
 		}
-		if (j - i > best_j - best_i) { best_i = i; best_j = j; }
-		i = j;
+		if (on_node < 5 || nonzero * 2 < on_node || callouts.size() * 10 < size_t(nonzero) * 7) continue;
+		array_hit hit;
+		hit.distinct = int(distinct.size());
+		hit.on_node = on_node;
+		hit.records = int(end - i);
+		hit.base = start + i * layout.stride;
+		if (!hit.better(best) && (best.better(hit) || hit.base >= best.base)) continue;
+		hit.stride = layout.stride;
+		hit.id_off = layout.id_off;
+		hit.mi_off = layout.mi_off;
+		best = std::move(hit);
+		first = i;
+		last = end;
 	}
-	if (best_j - best_i < 5) return false;
-	int onn = 0, ratio_den = int(best_j - best_i), nz = 0;
-	std::set<uint16_t> distinct_set, nz_set;
-	for (size_t i = best_i; i < best_j; i++) {
-		const uint16_t idx = mi[i];
-		if (idx >= m.count || m.cls[idx] != cls) continue;
-		if (node_of(cls, m.group[idx]) >= 0) {
-			onn++;
-			distinct_set.insert(idx);
-			if (manual[i] > 0) { nz++; nz_set.insert(manual[i]); }
-		} else {
-			ratio_den--;
-		}
+	if (first < last) {
+		best.manual.assign(manual.begin() + first, manual.begin() + last);
+		best.master_index.assign(mi.begin() + first, mi.begin() + last);
 	}
-	if (onn < 5 || ratio_den <= 0 || double(onn) / double(ratio_den) < 0.55) return false;
-	if (nz * 2 < onn) return false;
-	if (!nz_set.empty() && double(nz_set.size()) < 0.7 * double(nz)) return false;
-	manual_out.assign(manual.begin() + std::ptrdiff_t(best_i), manual.begin() + std::ptrdiff_t(best_j));
-	mi_out.assign(mi.begin() + std::ptrdiff_t(best_i), mi.begin() + std::ptrdiff_t(best_j));
-	trim_offset = best_i;
-	distinct = int(distinct_set.size());
-	on_node = onn;
-	return true;
 }
 
 // The class's object array: the record-aligned run of its stride that joins the most distinct class
@@ -230,8 +227,10 @@ bool detect_class(const reader &r, spike3_memory &mem, const master_table &m, in
 			if (k == 5) starts.push_back(page + o - L.mi_off);
 		}
 	}
-	bool any = false;
+	std::vector<uint64_t> scanned(L.stride);
 	for (uint64_t s : starts) {
+		auto &until = scanned[s % L.stride];
+		if (s < until) continue;
 		std::vector<uint16_t> manual, mi;
 		uint64_t p = s;
 		for (;;) {
@@ -242,18 +241,10 @@ bool detect_class(const reader &r, spike3_memory &mem, const master_table &m, in
 			manual.push_back(man);
 			p += L.stride;
 		}
-		if (mi.size() < 5) continue;
-		array_hit hit;
-		hit.stride = L.stride;
-		hit.id_off = L.id_off;
-		hit.mi_off = L.mi_off;
-		size_t trim = 0;
-		if (!score_array(m, cls, manual, mi, hit.manual, hit.master_index, trim, hit.distinct, hit.on_node)) continue;
-		hit.base = s + uint64_t(trim) * L.stride;
-		hit.records = int(hit.manual.size());
-		if (!any || hit.better(best)) { best = std::move(hit); any = true; }
+		until = p;
+		score_run(m, cls, L, s, manual, mi, best);
 	}
-	return any;
+	return best.records != 0;
 }
 
 } // anonymous namespace

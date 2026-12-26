@@ -48,12 +48,12 @@ void spike3_gl::impl::add_gles_objects(std::vector<std::pair<std::string, spike3
 	add("glTexImage2D", [this](call &c) {
 		// (target, level, internalformat, width, height, border, format, type, pixels)
 		if (!host) return;
-		gl(c).glTexImage2D(target_of(c.x(0)), GLint(c.x(1)), GLint(c.x(2)), GLsizei(c.x(3)), GLsizei(c.x(4)), GLint(c.x(5)), GLenum(c.x(6)), GLenum(c.x(7)), ptr(c, c.x(8)));
+		gl(c).glTexImage2D(target_of(c.x(0)), GLint(c.x(1)), GLint(c.x(2)), GLsizei(c.x(3)), GLsizei(c.x(4)), GLint(c.x(5)), GLenum(c.x(6)), GLenum(c.x(7)), ptr(c, c.arg(8)));
 	});
 	add("glTexSubImage2D", [this](call &c) {
 		// (target, level, xoffset, yoffset, width, height, format, type, pixels)
 		if (!host) return;
-		gl(c).glTexSubImage2D(target_of(c.x(0)), GLint(c.x(1)), GLint(c.x(2)), GLint(c.x(3)), GLsizei(c.x(4)), GLsizei(c.x(5)), GLenum(c.x(6)), GLenum(c.x(7)), ptr(c, c.x(8)));
+		gl(c).glTexSubImage2D(target_of(c.x(0)), GLint(c.x(1)), GLint(c.x(2)), GLint(c.x(3)), GLsizei(c.x(4)), GLsizei(c.x(5)), GLenum(c.x(6)), GLenum(c.x(7)), ptr(c, c.arg(8)));
 	});
 	add("glCompressedTexImage2D", [this](call &c) {
 		// (target, level, internalformat, width, height, border, imageSize, data)
@@ -75,7 +75,7 @@ void spike3_gl::impl::add_gles_objects(std::vector<std::pair<std::string, spike3
 		GLenum format = GLenum(c.x(6));
 		if (format == GL_ETC1_RGB8_OES && !etc1) format = GL_COMPRESSED_RGB8_ETC2;
 		const uint64_t size = c.x(7);
-		const uint8_t *data = static_cast<const uint8_t *>(ptr(c, c.x(8), size));
+		const uint8_t *data = static_cast<const uint8_t *>(ptr(c, c.arg(8), size));
 		if (format >= GL_S3TC_FIRST && format <= GL_S3TC_LAST) {
 			spike2_s3tc::decode(format, data, size, uint32_t(c.x(4)), uint32_t(c.x(5)), rgba);
 			gl(c).glTexSubImage2D(target_of(c.x(0)), GLint(c.x(1)), GLint(c.x(2)), GLint(c.x(3)), GLsizei(c.x(4)), GLsizei(c.x(5)), GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
