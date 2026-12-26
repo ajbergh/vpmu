@@ -442,6 +442,7 @@ void spike3_video_decoder::drain(bool)
 	const ff_system &a = ff();
 	while (a.receive_frame(m_ctx, m_frame) == 0) {
 		picture p;
+		if (m_pool) p.rgba = m_pool->recycle();
 		convert(m_frame, p);
 		if (p.width) m_pending.push_back(std::move(p));
 		a.frame_unref(m_frame);
@@ -570,7 +571,24 @@ std::shared_ptr<const spike3_video_frames::frame> spike3_video_frames::find(uint
 
 void spike3_video_frames::release(uint32_t fd)
 {
-	m_frames.erase(fd); // images still hold their own references
+	auto it = m_frames.find(fd);
+	if (it == m_frames.end()) return;
+	// Keep up to four retired pictures. An EGL image can outlive its dma-buf
+	// descriptor, so only reuse storage after the last image has let go.
+	if (m_retired.size() < 4 && it->second->pixels.capacity() <= 4 * 1024 * 1024)
+		m_retired.push_back(std::move(it->second));
+	m_frames.erase(it);
+}
+
+std::vector<uint8_t> spike3_video_frames::recycle()
+{
+	for (auto it = m_retired.begin(); it != m_retired.end(); ++it) {
+		if (it->use_count() != 1) continue;
+		auto pixels = std::move((*it)->pixels);
+		m_retired.erase(it);
+		return pixels;
+	}
+	return {};
 }
 
 double spike3_mp4::fps() const
