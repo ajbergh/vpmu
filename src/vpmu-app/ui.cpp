@@ -953,7 +953,7 @@ constexpr bool on_windows = false;
 const Choice choices[] = {
    { "Stern SPIKE 1", "the SD-card image (.iso.zip, .iso), a card dump (.bin, .img, .raw, .7z) or an update package (.spk)", nullptr, false },
    { "Stern SPIKE 2", "the SD-card image (.sdcard.raw.zip) or a card dump (.bin, .img, .raw, .7z)", nullptr, false },
-   { "Stern SPIKE 3", "Folder... links a readable card folder containing games and lib. Keep it in place.", "For .sdcard-secure.raw.zip, also choose the matching extracted folder.", false },
+   { "Stern SPIKE 3", "Folder... links a readable card folder containing games and lib. Keep it in place.", "Choose a .sdcard-secure.raw.zip or .sdcard-secure.raw and click Build to enter the key on Windows.", false },
    { "Chicago Gaming", "the game's software, the card image in it, or a dump of the machine's eMMC",
      "Pulp Fiction, Cactus Canyon, Medieval Madness, Attack From Mars, Monster Bash", false },
    { "Pedretti Gaming", "any one of the game's files: the others are found beside it", "FunHouse 2.0, Whirlwind: Total Chaos", false },
@@ -1115,7 +1115,7 @@ void App::draw_add_game()
                          "A set already in the roms folder is kept, and a stopped build goes on where it left off.");
    if (rombuild::Builder::spike3_card(path_u8(m_software)))
    {
-      ImGui::TextWrapped("Encrypted SPIKE 3 card. Select the matching readable filesystem to link it.");
+      ImGui::TextWrapped("Encrypted SPIKE 3 card. On Windows, click Build to enter your key or link a readable folder below.");
       if (ImGui::Button("Choose extracted folder...") && m_picker)
          m_picker(Pick::Folder, [box = m_picked, card = std::string(m_software)](std::vector<std::string> paths) {
             if (paths.empty())
@@ -1422,7 +1422,7 @@ void App::draw_build_popups()
    }
    // the build asks for a key: typed or pasted here, shown only when the user wants to see it, and not kept. One that
    // is not taken is asked for again, with what was wrong with it
-   if (ImGui::BeginPopupModal(ask.optional ? "The videos' key###key" : "The update's key###key", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
+   if (ImGui::BeginPopupModal(ask.spike3 ? "SPIKE 3 encryption key###key" : ask.optional ? "The videos' key###key" : "The update's key###key", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
    {
       ImGui::PushTextWrapPos(wrap);
       ImGui::TextWrapped("%s", question.c_str());

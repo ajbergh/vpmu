@@ -36,6 +36,7 @@ struct KeyRequest
    std::string format;      // what such a key looks like
    std::string wrong;       // why the key given last was not taken; empty the first time it is asked
    bool optional = false;   // the set is made without it: the key goes in a file beside the set
+   bool spike3 = false;
 };
 
 struct Partition;
@@ -183,6 +184,7 @@ private:
       const std::function<std::string(OutFile&)>& verify, const std::function<Bytes(OutFile&, int64_t comment_at)>& comment = {});
 
    // the machines
+   std::string open_spike3(const fs::path& input, const std::string& card, const fs::path& out_dir);
    std::string install_spike3(const fs::path& source, const std::string& card, const fs::path& out_dir);
    std::string build_one(const std::vector<fs::path>& inputs, const fs::path& out_dir);
    std::string build_folder(const fs::path& folder, const fs::path& out_dir);
