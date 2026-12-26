@@ -27,6 +27,8 @@
 #include <map>
 #include <set>
 #include <string>
+#include <utility>
+#include <vector>
 
 class spike3_outputs
 {
@@ -34,6 +36,9 @@ public:
 	// Direct CoilTrigger pulses only, excluding zero-level writes and local reflexes.
 	std::function<void (const std::string &)> on_pulse;
 	void start(std::function<void (const std::string &)> log);
+	// Drivers whose long CoilTrigger is game-held (Kiki game_held_driver_addresses): it stays at
+	// its fire level until the game's own 0x4D CoilStop, with no auto-expiry
+	void set_game_held(const std::vector<std::pair<uint8_t, uint8_t>> &drivers);
 	// One inner frame addressed to a board: inner[0] the command, inner[len-1] its checksum
 	void frame(const spike3_inventory &inv, uint8_t slot, const uint8_t *inner, size_t len, uint64_t now_ns);
 	// A switch of a board changed: a coil with a local rule whose primary contact is that switch (and
@@ -59,6 +64,8 @@ private:
 		int hold_drive = 0;
 		int drive = 0;
 		bool held = false;
+		bool game_held = false, latched = false; // game_held: long CoilTrigger holds until 0x4D
+		int latch_level = 0;
 		int reflex_fires = 0, reflex_releases = 0; // the node's local rule's own fires (primary contact, EOS)
 		// the last CoilConfig's fields (Kiki's nodebus_output.c configure_reflex_driver: the 47/48-byte
 		// form): the local reflex switch, its polarity, the pulse level and length (ticks of a 1 kHz
@@ -86,6 +93,7 @@ private:
 	std::map<int, coil> m_coils; // by board and driver, since manual IDs can overlap
 	std::map<int, lamp> m_lamps; // by manual id
 	std::map<uint32_t, uint64_t> m_counts; // output commands seen, by (cmd << 8 | slot)
+	std::set<uint32_t> m_held_drivers; // (slot << 8) | driver index, from the title profile
 	size_t m_bad_led = 0; // lamp commands the grammar refused
 	std::set<std::string> m_noted; // what was noted once
 	std::function<void (const std::string &)> m_log;

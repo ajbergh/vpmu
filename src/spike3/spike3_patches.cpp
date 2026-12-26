@@ -9,36 +9,39 @@
 
 namespace {
 
-constexpr uint32_t AARCH64_NOP = 0xd503201f, AARCH64_MOV_W0_1 = 0x52800020, AARCH64_MOV_W0_0 = 0x52800000;
-
 struct patch_site { uint64_t va; uint32_t expected, replacement; const char *name; };
+struct patch_profile { const char *folder, *version; const patch_site *sites; size_t count; };
 
-// AC/DC Remastered 0.87.0 (Kiki's AC_DC_REMASTERED/0.87.0 machine_profile.c, machine_patch_profile_t
-// acdc_patches; the instruction words are the ones that profile verifies)
-const patch_site ACDC_0870[] = {
-	{ 0x6c4cb0ull, 0x54ffff81u, AARCH64_NOP, "decoder_patch (get_format BNE)" },
-	{ 0x30f688ull, 0x9407a692u, AARCH64_MOV_W0_1, "factory identity_init" },
-	{ 0x37ccfcull, 0x9405f0f5u, AARCH64_MOV_W0_1, "factory factory_status_cache" },
-	{ 0x3a58d0ull, 0x94054e00u, AARCH64_MOV_W0_1, "factory factory_license_gate" },
-	{ 0x3a6220ull, 0x94054bacu, AARCH64_MOV_W0_1, "factory factory_license_timeout_gate" },
-	{ 0x53a954ull, 0x97fef9dfu, AARCH64_MOV_W0_1, "factory factory_key_status_ui" },
-	{ 0x605a14ull, 0x97fbcdafu, AARCH64_MOV_W0_1, "factory ic_guided_setup_ui" },
-};
+// The tables: each profile's verified patches (Kiki machine_patch_profile_t facts).
+#include "spike3_patches_data.inc"
 
-const patch_site *sites_for(const std::string &title, size_t &count)
+const patch_site *sites_for(const std::string &folder, const std::string &version, size_t &count)
 {
-	if (title == "ac_dc_remastered") { count = sizeof(ACDC_0870) / sizeof(ACDC_0870[0]); return ACDC_0870; }
 	count = 0;
-	return nullptr;
+	const patch_profile *found = nullptr;
+	for (const patch_profile &p : PATCH_PROFILES) {
+		if (folder != p.folder) continue;
+		if (!version.empty()) {
+			if (version != p.version) continue;
+			found = &p;
+			break;
+		}
+		// an empty version is only unambiguous for a /games folder with one profiled release
+		if (found) { found = nullptr; break; }
+		found = &p;
+	}
+	if (!found) return nullptr;
+	count = found->count;
+	return found->sites;
 }
 
 } // anonymous namespace
 
-spike3_patch_report spike3_apply_title_patches(spike3_memory &mem, const std::string &title)
+spike3_patch_report spike3_apply_profile_patches(spike3_memory &mem, const std::string &folder, const std::string &version)
 {
 	spike3_patch_report report;
 	size_t count = 0;
-	const patch_site *sites = sites_for(title, count);
+	const patch_site *sites = sites_for(folder, version, count);
 	if (!sites) return report;
 	report.supported = true;
 	for (size_t i = 0; i < count; i++) {
@@ -68,4 +71,9 @@ spike3_patch_report spike3_apply_title_patches(spike3_memory &mem, const std::st
 		report.applied++;
 	}
 	return report;
+}
+
+spike3_patch_report spike3_apply_title_patches(spike3_memory &mem, const std::string &title)
+{
+	return spike3_apply_profile_patches(mem, title, "");
 }

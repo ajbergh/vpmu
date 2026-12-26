@@ -159,6 +159,13 @@ void spike3_outputs::start(std::function<void (const std::string &)> log)
 	m_noted.clear();
 }
 
+void spike3_outputs::set_game_held(const std::vector<std::pair<uint8_t, uint8_t>> &drivers)
+{
+	m_held_drivers.clear();
+	for (const auto &d : drivers) m_held_drivers.insert((uint32_t(d.first) << 8) | d.second);
+	for (auto &e : m_coils) e.second.game_held = m_held_drivers.count(uint32_t(e.first)) != 0;
+}
+
 spike3_outputs::coil &spike3_outputs::coil_for(const spike3_inventory &inv, uint8_t slot, uint8_t index, uint64_t now_ns)
 {
 	// the board's DR index is the inventory's driver row for that board and position
@@ -171,6 +178,7 @@ spike3_outputs::coil &spike3_outputs::coil_for(const spike3_inventory &inv, uint
 				c.bit = d.bit;
 				c.name = d.name;
 			}
+			c.game_held = m_held_drivers.count((int(slot) << 8) | index) != 0;
 			c.last_ns = now_ns;
 			return c;
 		}
@@ -226,6 +234,20 @@ void spike3_outputs::frame(const spike3_inventory &inv, uint8_t slot, const uint
 			c.duration = kick_ms;
 			c.level = inner[2];
 			c.hold_drive = inner[5];
+			// Kiki's game_held_driver_addresses: a long CoilTrigger's fire duration is 0 (no
+			// auto-expiry): the driver stays at its fire level (kick level, else hold level) until
+			// the game's explicit 0x4D CoilStop. A zero-level long write releases it.
+			if (c.game_held) {
+				const int level = c.level ? c.level : c.hold_drive;
+				c.latched = level != 0;
+				c.latch_level = level;
+				c.drive = 0;
+				c.until_ns = c.hold_until_ns = 0;
+				c.held = false;
+				c.fires++;
+				if (on_pulse && level) on_pulse(c.name);
+				break;
+			}
 		} else if (payload_len == 1) {
 			c.duration = c.rule_pulse_ticks ? c.rule_pulse_ticks : 32;
 			c.level = c.rule_pulse_ticks ? c.rule_pulse_level : 255;
@@ -246,6 +268,8 @@ void spike3_outputs::frame(const spike3_inventory &inv, uint8_t slot, const uint
 			c.drive = 0;
 			c.hold_until_ns = 0;
 			c.held = false;
+			c.latched = false;
+			c.latch_level = 0;
 		}
 		break;
 	case 0x41: { // CoilConfig: the driver's local rule (a 47/48-byte form), or its clear (one byte)
@@ -257,6 +281,8 @@ void spike3_outputs::frame(const spike3_inventory &inv, uint8_t slot, const uint
 			c.held = false;
 			c.drive = 0;
 			c.hold_until_ns = 0;
+			c.latched = false;
+			c.latch_level = 0;
 			break;
 		}
 		if (payload_len >= 9) {
@@ -309,6 +335,8 @@ void spike3_outputs::switch_changed(const spike3_inventory &inv, uint8_t slot, u
 		if (c.node != int(slot) || !c.rules || c.rule_primary < 0) continue;
 		if (c.rule_primary == int(bit) && closed == c.rule_primary_closed) {
 			c.reflex_fires++;
+			c.latched = false;
+			c.latch_level = 0;
 			c.hold_until_ns = 0;
 			c.level = c.rule_pulse_level;
 			c.duration = c.rule_pulse_ticks;
@@ -395,7 +423,7 @@ void spike3_outputs::sample(uint64_t now_ns, uint8_t *sol, size_t nsol, uint8_t 
 			continue;
 		}
 		const size_t id = c.manual_id <= 32 ? c.manual_id : c.manual_id + 18;
-		const int level = now_ns < c.until_ns ? c.drive : now_ns < c.hold_until_ns ? c.hold_drive : c.held ? c.rule_hold_level : 0;
+		const int level = c.latched ? c.latch_level : now_ns < c.until_ns ? c.drive : now_ns < c.hold_until_ns ? c.hold_drive : c.held ? c.rule_hold_level : 0;
 		const uint8_t value = uint8_t(level > 255 ? 255 : level);
 		if (id < nsol) sol[id] = value;
 		const size_t flip = c.name == "Left Flipper" ? 48 : c.name == "Right Flipper" ? 46 : 0;

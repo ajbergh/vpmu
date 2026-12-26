@@ -336,7 +336,7 @@ struct ball_serve
 
 int main(int argc, char **argv)
 {
-	std::string root, game, hostname = "000000", gl_dir, frames, wav, press_text;
+	std::string root, game, hostname = "000000", gl_dir, frames, wav, press_text, version;
 	double seconds = 10, frame_ms = 1000;
 	bool serve = false, trace = false, trace_hle = false, devices = false, rest = false, diag = false, patch = false, window = false;
 	for (int i = 1; i < argc; i++) {
@@ -346,6 +346,7 @@ int main(int argc, char **argv)
 		else if (a == "--game") game = next();
 		else if (a == "--seconds") seconds = std::atof(next().c_str());
 		else if (a == "--hostname") hostname = next();
+		else if (a == "--version") version = next();
 		else if (a == "--gl") gl_dir = next();
 		else if (a == "--frames") frames = next();
 		else if (a == "--frame-ms") frame_ms = std::atof(next().c_str());
@@ -361,7 +362,7 @@ int main(int argc, char **argv)
 		else if (a == "--window") window = true;
 		else { std::fprintf(stderr, "unknown option %s\n", a.c_str()); return 2; }
 	}
-	if (root.empty()) { std::fprintf(stderr, "spike3boot --root <dir> [--game <guest path>] [--seconds N] [--trace] [--trace-hle]\n"); return 2; }
+	if (root.empty()) { std::fprintf(stderr, "spike3boot --root <dir> [--game <guest path>] [--version <ver>] [--seconds N] [--trace] [--trace-hle]\n"); return 2; }
 	if (game.empty()) game = "/games/game";
 
 	spike3_memory mem;
@@ -377,7 +378,7 @@ int main(int argc, char **argv)
 	const std::string title = game.substr(game.find("/games/") == 0 ? 7 : 0, game.rfind('/') - (game.find("/games/") == 0 ? 7 : 0));
 	spike3_machine::config mcfg;
 	spike3_linux::config cfg;
-	spike3_root::configure(mcfg, cfg, root, title, game, hostname);
+	spike3_root::configure(mcfg, cfg, root, title, game, hostname, version);
 	mcfg.log = [](const std::string &line) { std::fprintf(stderr, "[spike3] %s\n", line.c_str()); };
 	// the LCD: frames to PNG files, one every frame_ms of emulated time; or, with --window, every frame
 	// in a window
@@ -433,9 +434,10 @@ int main(int argc, char **argv)
 	std::string error;
 	if (!os.start(cfg, error)) { std::fprintf(stderr, "start: %s\n", error.c_str()); return 1; }
 	if (patch) {
-		const spike3_patch_report r = spike3_apply_title_patches(mem, title);
-		std::fprintf(stderr, "[spike3] patches: %s: %d applied, %d already, %d refused%s%s\n",
-			title.c_str(), r.applied, r.already, r.refused, r.refused ? ": " : "", r.detail.c_str());
+		const spike3_patch_report r = spike3_apply_profile_patches(mem, title, version);
+		std::fprintf(stderr, "[spike3] patches: %s%s%s%s: %d applied, %d already, %d refused%s%s\n",
+			title.c_str(), version.empty() ? "" : " ", version.c_str(), r.supported ? "" : " (unsupported)",
+			r.applied, r.already, r.refused, r.refused ? ": " : "", r.detail.c_str());
 	}
 
 	const auto began = std::chrono::steady_clock::now();

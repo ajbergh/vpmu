@@ -13,7 +13,9 @@
 //    host's decoder is not the board's V4L2 one (Kiki's "decoder_patch").
 //
 // A site is patched only when its instruction word is the expected one; anything else is refused and
-// reported. Later titles get their own tables (found by structure as the switch tables are).
+// reported. The tables come from every runtime_patches_verified Kiki Spike 3 machine profile
+// (spike3_patches_data.inc): AC/DC Remastered, Fallout LE/Pro, Pokemon LE/Pro, Star Wars LE, Walking
+// Dead Remastered LE. Pokemon 0.83.0 and Transformers have no patch profile in Kiki.
 
 #pragma once
 
@@ -29,5 +31,11 @@ struct spike3_patch_report
 	std::string detail; // "patched factory_license_gate; refused ... (found 0x... expected 0x...)"
 };
 
-// The title's patches by its folder name ("ac_dc_remastered"); `supported` false for an unknown title
+// The patches of the title folder ("ac_dc_remastered", ...) and version ("0.87.0"); `supported` false
+// when that release has no verified patch profile
+spike3_patch_report spike3_apply_profile_patches(spike3_memory &mem, const std::string &folder,
+	const std::string &version);
+
+// The single-release folder's patches (an empty version is accepted only when the folder has exactly one
+// profiled release, e.g. ac_dc_remastered)
 spike3_patch_report spike3_apply_title_patches(spike3_memory &mem, const std::string &title);

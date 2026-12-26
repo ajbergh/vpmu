@@ -7,7 +7,8 @@ int main()
 {
 	spike3_inventory inv;
 	inv.found = true;
-	inv.drivers = { { .manual_id = 5, .node = 8, .bit = 3 }, { .manual_id = 5, .node = 10, .bit = 6 } };
+	inv.drivers = { { .manual_id = 5, .node = 8, .bit = 3 }, { .manual_id = 5, .node = 10, .bit = 6 },
+		{ .manual_id = 16, .node = 8, .bit = 6 } };
 	inv.lamps = { { .manual_id = 1, .node = 8, .bit = 0 } };
 	spike3_outputs outputs;
 	outputs.start({});
@@ -40,4 +41,15 @@ int main()
 	assert(lamps[1] == 50);
 	sample(240);
 	assert(!lamps[1]);
+	// a profile game-held driver (Pokemon Trap Door 8-DR-6): the long fire latches at its level until 0x4D
+	uint8_t heldsol[73];
+	outputs.set_game_held({ { 8, 6 } });
+	const uint8_t held[] = {0x40, 6, 200, 10, 0, 0, 0, 0, 0, 0, 0};
+	outputs.frame(inv, 8, held, sizeof(held), 240000000);
+	outputs.sample(2400000000, heldsol, sizeof(heldsol), lamps, sizeof(lamps));
+	assert(heldsol[16] == 200);
+	const uint8_t stop[] = {0x4d, 6, 0};
+	outputs.frame(inv, 8, stop, sizeof(stop), 2400000000);
+	outputs.sample(2400000000, heldsol, sizeof(heldsol), lamps, sizeof(lamps));
+	assert(!heldsol[16]);
 }

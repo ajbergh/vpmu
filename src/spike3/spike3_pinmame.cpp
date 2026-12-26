@@ -4,6 +4,7 @@
 // kernel uptime, so the inventory deadline is relative to os.start().
 #include "spike3_public.h"
 #include "spike3_root.h"
+#include "spike3_patches.h"
 #include "spike3_cpu.h"
 #include "spike3_memory.h"
 #include "../spike2/spike2_crypto.h"
@@ -117,8 +118,8 @@ try {
 	if (!s.mem.ok()) { log_line("Guest address space unavailable"); return 0; }
 	spike3_machine::config board;
 	spike3_linux::config cfg;
-	spike3_root::configure(board, cfg, base, p->folder, game, "000000");
-	board.boards = spike3_titles::boards_for(p->folder, p->large);
+	spike3_root::configure(board, cfg, base, p->folder, game, "000000", p->version);
+	board.boards = spike3_titles::boards_for(p->folder, p->large, p->version);
 	cfg.log = board.log = [log_line](const std::string &msg) { log_line(msg.c_str()); };
 	s.pixels.resize(S3_WIDTH * S3_HEIGHT * 4);
 	board.display.lcd_width = S3_WIDTH;
@@ -131,6 +132,7 @@ try {
 		if (w == S3_WIDTH && h == S3_HEIGHT) ++s.sequence;
 	};
 	s.board.start(board);
+	s.board.outputs().set_game_held(board.game_held);
 	s.board.outputs().pokemon_servos = !std::strcmp(p->folder, "pokemon_le");
 	if (!s.board.graphics().drawing()) { log_line("ANGLE unavailable. Set SPIKE3_ANGLE."); return 0; }
 	s.board.configure(cfg);
@@ -168,6 +170,17 @@ try {
 	if (!eeproms.empty()) s.board.set_eeprom_nvram(eeproms.data(), eeproms.size());
 	std::string error;
 	if (!s.os.start(cfg, error)) { log_line(error.c_str()); return 0; }
+	// Kiki's Spike 3 runtime applies the profile's verified patch table by default (spike3_patches.h):
+	// factory config query call sites return valid, and the video decoder's get_format branch is a NOP.
+	{
+		const spike3_patch_report r = spike3_apply_profile_patches(s.mem, p->folder, p->version);
+		if (r.supported) {
+			char text[512];
+			std::snprintf(text, sizeof(text), "patches: %s %s: %d applied, %d already, %d refused%s%s",
+				p->folder, p->version, r.applied, r.already, r.refused, r.refused ? ": " : "", r.detail.c_str());
+			log_line(text);
+		}
+	}
 	log_line(how);
 	s.inventory_due = s.os.now_ns() + 500000000;
 	active = std::move(owned);
@@ -189,7 +202,10 @@ void s3_run(int us)
 		if (!s.board.inventory().found && s.os.now_ns() >= s.inventory_due) {
 			s.board.load_inventory(s.os.program_end());
 			s.inventory_due = s.os.now_ns() + 1000000000;
-			if (s.board.inventory().found) s.log("Device inventory ready");
+			if (s.board.inventory().found) {
+				s.board.apply_profile_rest_states();
+				s.log("Device inventory ready");
+			}
 		}
 	} catch (const std::exception &e) {
 		s.stopped = true;

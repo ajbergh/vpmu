@@ -1,6 +1,7 @@
 // license:BSD-3-Clause
 
 #include "spike3_root.h"
+#include "spike3_profiles.h"
 
 #include <cstdio>
 #include <filesystem>
@@ -22,7 +23,8 @@ std::vector<uint8_t> read_host_file(const std::string &path)
 }
 
 void configure(spike3_machine::config &mcfg, spike3_linux::config &cfg, const std::string &root,
-	const std::string &title, const std::string &game, const std::string &hostname)
+	const std::string &title, const std::string &game, const std::string &hostname,
+	const std::string &version)
 {
 	const std::string game_dir = root + "/games/" + title;
 	mcfg.read_file = [game_dir](const std::string &name, std::vector<uint8_t> &out) { out = read_host_file(game_dir + "/" + name); return !out.empty(); };
@@ -43,7 +45,13 @@ void configure(spike3_machine::config &mcfg, spike3_linux::config &cfg, const st
 		return names;
 	};
 	// the title's boards (slot, chip, firmware family): what its cabinet holds (spike3_titles.h)
-	mcfg.boards = spike3_titles::boards_for(title);
+	mcfg.boards = spike3_titles::boards_for(title, false, version);
+	// the profile's rest and held-driver facts (spike3_profiles.h)
+	const spike3_profiles::facts &facts = spike3_profiles::for_set(title, version);
+	mcfg.rest_closed = facts.rest_closed;
+	mcfg.game_held = facts.game_held;
+	mcfg.folder = title;
+	mcfg.version = version;
 	cfg.root = root;
 	cfg.executable = game;
 	cfg.directory = "/games";
