@@ -1197,6 +1197,18 @@ void App::draw_add_game()
       });
    ImGui::SetItemTooltip("A set is made from each game's software in the folder and its subfolders, one at a time.\n"
                          "A set already in the roms folder is kept, and a stopped build goes on where it left off.");
+   if (rombuild::Builder::spike3_card(path_u8(m_software)))
+   {
+      ImGui::TextWrapped("Encrypted SPIKE 3 card. Select the matching readable filesystem to link it.");
+      if (ImGui::Button("Choose extracted folder...") && m_picker)
+         m_picker(Pick::Folder, [box = m_picked, card = std::string(m_software)](std::vector<std::string> paths) {
+            if (paths.empty())
+               return;
+            std::lock_guard<std::mutex> lock(box->m);
+            box->paths = { card, paths.front() };
+            box->has = true;
+         });
+   }
    ImGui::EndDisabled();
    ImGui::Spacing();
    if (!running && !install)   // the list makes the page taller than the window: a build's progress and Stop would be out of sight
@@ -1328,7 +1340,8 @@ void App::build_clicked()
    const std::vector<fs::path> software = software_of(m_software);
    const bool folder = software.size() == 1 && is_dir(software[0]);
    const bool files = !software.empty() && std::all_of(software.begin(), software.end(), [](const fs::path& p) { return is_file(p); });
-   if (!folder && !files)
+   const bool paired = software.size() == 2 && rombuild::Builder::spike3_card(software[0]) && is_file(software[0]) && is_dir(software[1]);
+   if (!folder && !files && !paired)
    {
       message("Choose the game's software first (What to choose lists it for each maker), or a folder that holds it.", true);
       return;
@@ -1466,7 +1479,7 @@ void App::start_build(bool go_on, std::vector<fs::path> software, fs::path out, 
          if (p.empty())
             throw rombuild::BuildError(set + ": " + why);
          std::lock_guard<std::mutex> lock(r->m);
-         r->log += set + ".zip goes in " + why + ": " + u8(p) + "\n";
+         r->log += set + " goes in " + why + ": " + u8(p) + "\n";
          return p;
       };
    if (!target.warning.empty())
@@ -2208,7 +2221,7 @@ void App::draw_update_popup()
 void App::draw_about()
 {
    ImGui::Text("VPMU %s", VPMU_VERSION);
-   ImGui::TextWrapped("VPMUnleashed's PinMAME for the systems it adds (Stern SPIKE 2, Chicago Gaming, Pedretti Gaming, Spooky Pinball, American Pinball, Dutch Pinball), "
+   ImGui::TextWrapped("VPMUnleashed's PinMAME for the systems it adds (Stern SPIKE 2 and 3, Chicago Gaming, Pedretti Gaming, Spooky Pinball, American Pinball, Dutch Pinball), "
                       "a plugin for Visual Pinball X beside VPX's own PinMAME.");
    ImGui::Spacing();
    ImGui::BeginDisabled(m_update.busy());

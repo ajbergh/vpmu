@@ -97,6 +97,7 @@ std::vector<Choice> add_game_choices()
    std::vector<Choice> rows {
       { "Stern SPIKE 1", "the SD-card image (.iso.zip, .iso), a card dump (.bin, .img, .raw, .7z) or an update package (.spk)", "", false },
       { "Stern SPIKE 2", "the SD-card image (.sdcard.raw.zip) or a card dump (.bin, .img, .raw, .7z)", "", false },
+      { "Stern SPIKE 3", "Folder... links a readable card folder containing games and lib. Keep it in place.", "For .sdcard-secure.raw.zip, also choose the matching extracted folder.", false },
    };
    // what to choose here, and what the games VPMU plays on Windows only are made of there
    struct Maker

@@ -40,6 +40,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <fstream>
 #include <cstdlib>
 #include <cstring>
 #include <map>
@@ -3210,6 +3211,27 @@ void test_signed(const fs::path& dir)
 #endif
 }
 
+void test_spike3(const fs::path& dir)
+{
+   const auto root = dir / "spike3";
+   const auto game = root / "games" / "ac_dc_remastered" / "game";
+   fs::create_directories(game.parent_path());
+   fs::create_directories(root / "lib");
+   std::ofstream(game) << "unknown game";
+   std::ofstream(root / "lib" / "ld-linux-aarch64.so.1") << "loader";
+   const auto card = dir / "ac_dc_remastered-0_87_0_spike3.Release.64G.sdcard-secure.raw.zip";
+   std::ofstream(card) << "card";
+   check(rombuild::Builder::find_software(root) == std::vector<fs::path>{ game }, "SPIKE 3 root discovery");
+   auto rejects = [&](const std::vector<fs::path>& inputs, const std::string& reason) {
+      rombuild::Builder b;
+      try { b.build(inputs, dir / "out3"); }
+      catch (const rombuild::BuildError& e) { return std::string(e.what()).find(reason) != std::string::npos; }
+      return false;
+   };
+   check(rejects({card}, "Encrypted SPIKE 3"), "secure card skips unrelated systems");
+   check(rejects({card, root}, "unverified") && !fs::exists(dir / "out3"), "unknown SPIKE 3 executable rejected");
+}
+
 } // namespace
 
 // ---------- MPF's games: a Clonezilla Live ISO image, a partition in it as partclone saves it
@@ -4720,6 +4742,7 @@ int main()
    test_update_packages(dir);
    test_folder(dir);
    test_choices();
+   test_spike3(dir);
    test_keys();
    test_pkg(dir);
    test_openpgp(dir);
