@@ -50,6 +50,9 @@ public:
 	virtual int64_t read(const std::string &path, uint8_t *dst, uint64_t len, uint64_t now_ns) { (void)path; (void)dst; (void)len; (void)now_ns; return -19; }
 	virtual int64_t write(const std::string &path, const uint8_t *src, uint64_t len, uint64_t now_ns) { (void)path; (void)src; (void)len; (void)now_ns; return -19; }
 	virtual int64_t ioctl(const std::string &path, uint32_t req, uint64_t arg, uint64_t now_ns, std::string &note) { (void)path; (void)req; (void)arg; (void)now_ns; (void)note; return -25; }
+	// how long the ioctl just made takes: the calling thread waits that much emulated time for the
+	// result (an SPI transfer's wire time, say), as the real driver's completion would make it wait
+	virtual uint64_t ioctl_ns(const std::string &path, uint32_t req, uint64_t now_ns) { (void)path; (void)req; (void)now_ns; return 0; }
 	virtual bool readable(const std::string &path, uint64_t now_ns) const { (void)path; (void)now_ns; return false; }
 	// mmap() of the device at `offset`: the guest address its memory is at already, 0 for none
 	virtual uint64_t memory(const std::string &path, uint64_t offset, uint64_t len) { (void)path; (void)offset; (void)len; return 0; }

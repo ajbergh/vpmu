@@ -76,6 +76,7 @@ public:
 	int64_t read(const std::string &path, uint8_t *dst, uint64_t len, uint64_t now_ns) override;
 	int64_t write(const std::string &path, const uint8_t *src, uint64_t len, uint64_t now_ns) override;
 	int64_t ioctl(const std::string &path, uint32_t req, uint64_t arg, uint64_t now_ns, std::string &note) override;
+	uint64_t ioctl_ns(const std::string &path, uint32_t req, uint64_t now_ns) override;
 	bool readable(const std::string &path, uint64_t now_ns) const override;
 	uint64_t memory(const std::string &path, uint64_t offset, uint64_t len) override;
 
@@ -151,6 +152,8 @@ private:
 	// ---- the CPU board's own inputs, over SPI: channel 0 (the cabinet's service buttons and coin door)
 	uint8_t m_spi_idle[8] = { 0x00, 0xff, 0x7f, 0xff, 0xff, 0xff, 0xff, 0xff };
 	uint64_t m_spi_transfers = 0;
+	uint32_t m_spi_hz = 0;         // the clock the game set on the CPU board's SPI port (0: none yet: 1 MHz)
+	uint64_t m_spi_wait_ns = 0;    // the last transfer's wire time, which its ioctl waits
 	int64_t spi_ioctl(uint32_t req, uint64_t arg, std::string &note);
 
 	// ---- the EEPROMs and the amplifier, over I2C
