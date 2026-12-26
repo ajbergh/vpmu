@@ -32,6 +32,29 @@ For a standalone smoke test substitute the extracted root, game folder and ANGLE
 spike3boot --root $root --game /games/pokemon_le/game --gl $env:SPIKE3_ANGLE --seconds 40 --devices --serve --press '0:10@19:250,0:8@20:250,1:16@22:800,1:16@23:800,1:16@24:800,1:16@25:800,1:11@28:800'
 ```
 
+### Importing a local extraction
+
+Run `python scripts/spike3/import_root.py ROOT` from the repository to identify a root by
+its known executable digest. Append `--roms ROM_DIRECTORY` to register a link named for the set.
+Keep the original root in place. The command rejects unknown or ambiguous images and existing
+destinations. It does not validate the assets or convert raw cards.
+
+### Pokémon LE 0.87.0 in VPX 10.9
+
+The local table conversion uses `s3pkle_0870`, `VPMU.Controller` and the embedded Spike cabinet
+script. Its existing 10 ms LampTimer advances vpmTimer, provides a time fence 25 ms ahead of
+GameTime and drains changed outputs. Use physical mode (SolMask index 2 set to 2).
+On Pokémon LE the driver exposes board 10 DR6 and DR7 on custom outputs 65 and 66. Send
+those bytes to the table's servo 5 and 6 handlers. Outputs 5 and 6 remain the slingshots.
+
+The Windows test player reported 97 and 87 for the two servo positions. A cold test with
+timed service, coin, Start and flipper inputs saw Game On, the trough pulse at level 240,
+a six-to-five ball transition, and left flipper levels 245, 30 and 0. The clean table
+contains no test inputs. Its ROM produced 3,600 flips in 60.091 seconds between frames
+600 and 4,200. Startup to frame 600 took about 37 seconds. These are guest display flips,
+not a measurement of speaker synchronization or unique LCD frames shown by VPX.
+The installed Kiki dispatcher reported no installed system for this version.
+
 ### Windows x64 host regression check
 
 Run in a fresh working directory with `SPIKE3_IMAGES` set, or with a test `roms/<set>` directory.
@@ -410,13 +433,13 @@ Kiki has this exact version (`AC_DC_REMASTERED/0.87.0`), so its profile gives th
   pointer.
 - **The coil outputs are decoded to the manual's numbers** (`spike3_outputs.*`): each inner 0x41 frame to a
   board with a coil command is decoded with the layout Kiki's protocol document gives for the 0x40
-  CoilTrigger (long form `[cmd][driver][secondary][kick LE16][hold level][hold PWM LE16][duration LE16]`,
+  CoilTrigger (long form `[cmd][driver][kick level][kick ms LE16][hold level][hold ms LE16][two trailing bytes]`,
   short form `[cmd][driver]`, 0x4D release) and the 0x41 CoilConfig/rule (a rule, or a clear when only its
   driver index came); the driver index is the board's DR number, which the inventory names. Measured
   2026-12-25 (20 s run with `--rest`): the boot driver test's pulses come out as Trough (8-DR-1, manual 1),
   Auto Plunger (8-DR-4, manual 2), Left Flipper (8-DR-5, manual 3), Right Flipper (8-DR-0, manual 4), Left
   Slingshot (8-DR-3, manual 5) and Right Slingshot (8-DR-2, manual 6), each fired once (the slingshots' rules
-  then cleared), Shaker Motor (1-DR-0) among them. The 0x41 rule frames are decoded to their fields as Kiki's
+  then cleared), Shaker Motor (1-DR-0) among them. These 1 ms diagnostics are now excluded from the playable outputs. The 0x41 rule frames are decoded to their fields as Kiki's
   `configure_reflex_driver` reads the 47/48-byte form (`payload[1]` pulse level, `[2..3]` pulse ticks of a
   1 kHz node, `[4]` hold level, `[23]` the local reflex switch in the low six bits with `0x40` its closed
   polarity, `[26]` the end-of-stroke contact; a one-byte payload clears the rule): measured in the started
