@@ -61,6 +61,58 @@ constexpr GLbitfield GL_MAP_READ_BIT = 0x0001;
 	X(void, glAttachShader, (GLuint, GLuint)) \
 	X(void, glBindAttribLocation, (GLuint, GLuint, const char *)) \
 	X(void, glBindBuffer, (GLenum, GLuint)) \
+	X(void, glBeginTransformFeedback, (GLenum)) \
+	X(void, glBindBufferBase, (GLenum, GLuint, GLuint)) \
+	X(void, glBindBufferRange, (GLenum, GLuint, GLuint, GLintptr, GLsizeiptr)) \
+	X(void, glBindRenderbuffer, (GLenum, GLuint)) \
+	X(void, glBlendColor, (GLfloat, GLfloat, GLfloat, GLfloat)) \
+	X(void, glClearBufferfv, (GLenum, GLint, const GLfloat *)) \
+	X(void, glClearDepthf, (GLfloat)) \
+	X(void, glColorMask, (GLboolean, GLboolean, GLboolean, GLboolean)) \
+	X(void, glCompressedTexImage3D, (GLenum, GLint, GLenum, GLsizei, GLsizei, GLsizei, GLint, GLsizei, const void *)) \
+	X(void, glCompressedTexSubImage3D, (GLenum, GLint, GLint, GLint, GLint, GLsizei, GLsizei, GLsizei, GLenum, GLsizei, const void *)) \
+	X(void, glCopyBufferSubData, (GLenum, GLenum, GLintptr, GLintptr, GLsizeiptr)) \
+	X(void, glCullFace, (GLenum)) \
+	X(void, glDeleteQueries, (GLsizei, const GLuint *)) \
+	X(void, glDeleteRenderbuffers, (GLsizei, const GLuint *)) \
+	X(void, glDepthFunc, (GLenum)) \
+	X(void, glDepthMask, (GLboolean)) \
+	X(void, glDrawArraysInstanced, (GLenum, GLint, GLsizei, GLsizei)) \
+	X(void, glDrawBuffers, (GLsizei, const GLenum *)) \
+	X(void, glDrawElementsInstanced, (GLenum, GLsizei, GLenum, const void *, GLsizei)) \
+	X(void, glEndTransformFeedback, ()) \
+	X(void, glFramebufferRenderbuffer, (GLenum, GLenum, GLenum, GLuint)) \
+	X(void, glFramebufferTextureLayer, (GLenum, GLenum, GLuint, GLint, GLint)) \
+	X(void, glFrontFace, (GLenum)) \
+	X(void, glGenQueries, (GLsizei, GLuint *)) \
+	X(void, glGenRenderbuffers, (GLsizei, GLuint *)) \
+	X(void, glGenerateMipmap, (GLenum)) \
+	X(void, glGetFloatv, (GLenum, GLfloat *)) \
+	X(void, glGetInteger64v, (GLenum, int64_t *)) \
+	X(void, glGetProgramBinary, (GLuint, GLsizei, GLsizei *, GLenum *, void *)) \
+	X(void, glGetSynciv, (GLsync, GLenum, GLsizei, GLsizei *, GLint *)) \
+	X(GLuint, glGetUniformBlockIndex, (GLuint, const char *)) \
+	X(void, glPixelStorei, (GLenum, GLint)) \
+	X(void, glProgramBinary, (GLuint, GLenum, const void *, GLsizei)) \
+	X(void, glReadBuffer, (GLenum)) \
+	X(void, glRenderbufferStorage, (GLenum, GLenum, GLsizei, GLsizei)) \
+	X(void, glTexImage3D, (GLenum, GLint, GLint, GLsizei, GLsizei, GLsizei, GLint, GLenum, GLenum, const void *)) \
+	X(void, glTexParameterf, (GLenum, GLenum, GLfloat)) \
+	X(void, glTexStorage2D, (GLenum, GLsizei, GLenum, GLsizei, GLsizei)) \
+	X(void, glTexSubImage3D, (GLenum, GLint, GLint, GLint, GLint, GLsizei, GLsizei, GLsizei, GLenum, GLenum, const void *)) \
+	X(void, glTransformFeedbackVaryings, (GLuint, GLsizei, const char *const *, GLenum)) \
+	X(void, glUniform1iv, (GLint, GLsizei, const GLint *)) \
+	X(void, glUniform1ui, (GLint, GLuint)) \
+	X(void, glUniform1uiv, (GLint, GLsizei, const GLuint *)) \
+	X(void, glUniform2fv, (GLint, GLsizei, const GLfloat *)) \
+	X(void, glUniform2iv, (GLint, GLsizei, const GLint *)) \
+	X(void, glUniform3fv, (GLint, GLsizei, const GLfloat *)) \
+	X(void, glUniformBlockBinding, (GLuint, GLuint, GLuint)) \
+	X(void, glUniformMatrix3fv, (GLint, GLsizei, GLboolean, const GLfloat *)) \
+	X(void, glVertexAttrib4f, (GLuint, GLfloat, GLfloat, GLfloat, GLfloat)) \
+	X(void, glVertexAttribDivisor, (GLuint, GLuint)) \
+	X(void, glVertexAttribI4ui, (GLuint, GLuint, GLuint, GLuint, GLuint)) \
+	X(void, glVertexAttribIPointer, (GLuint, GLint, GLenum, GLsizei, const void *)) \
 	X(void, glBlitFramebuffer, (GLint, GLint, GLint, GLint, GLint, GLint, GLint, GLint, GLenum, GLenum)) \
 	X(void, glBindFramebuffer, (GLenum, GLuint)) \
 	X(void, glBindTexture, (GLenum, GLuint)) \

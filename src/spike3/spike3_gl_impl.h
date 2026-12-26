@@ -40,7 +40,7 @@ struct spike3_gl::impl
 	static constexpr int PBOS = 4;
 	struct readback
 	{
-		GLuint fbo = 0, pbo[PBOS] = {};
+		GLuint fbo = 0, scaled_fbo = 0, scaled_texture = 0, pbo[PBOS] = {};
 		GLsync fence[PBOS] = {};
 		int next = 0;
 		uint32_t bytes = 0;
@@ -57,6 +57,10 @@ struct spike3_gl::impl
 	bool read_bgra = false;         // the host reads pixels back as b,g,r,a (GL_EXT_read_format_bgra)
 	bool etc1 = false;              // the host takes ETC1 as it is
 
+	std::map<uint64_t, GLsync> guest_fences;
+	uint64_t next_fence = 1;
+	struct mapping { uint64_t address, size; intptr_t offset; bool write; };
+	std::map<std::pair<uint64_t, GLuint>, mapping> mappings;
 	std::map<uint64_t, void *> contexts;   // guest context handle -> host context
 	uint64_t next_context = 0x65676c00;
 	std::map<uint32_t, binding> bound;     // per guest thread

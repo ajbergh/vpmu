@@ -27,10 +27,11 @@ spike3_gl::spike3_gl(spike3_drm &drm) : m_impl(std::make_unique<impl>(drm)) {}
 spike3_gl::~spike3_gl()
 {
 	auto &s = *m_impl;
-	if (s.window_surface) {
-		s.api.eglMakeCurrent(s.display, nullptr, nullptr, nullptr);
-		s.api.eglDestroySurface(s.display, s.window_surface);
-	}
+	if (!s.display || !s.api.eglMakeCurrent) return;
+	if (s.host_bound.context) s.api.eglMakeCurrent(s.display, nullptr, nullptr, nullptr);
+	for (const auto &item : s.contexts) if (item.second) s.api.eglDestroyContext(s.display, item.second);
+	if (s.window_surface) s.api.eglDestroySurface(s.display, s.window_surface);
+	if (s.pbuffer) s.api.eglDestroySurface(s.display, s.pbuffer);
 }
 
 uint64_t spike3_gl::delivered() const { return m_impl->delivered; }
@@ -163,7 +164,10 @@ void spike3_gl::impl::present(uint32_t fb, bool page_flip, uint64_t now_ns)
 
 void spike3_gl::impl::read_frame(const buffer_object &bo, uint64_t now_ns)
 {
-	const uint32_t w = bo.width, h = bo.height;
+	// PinMAME's host display may be smaller than the guest KMS surface.
+	// Scale before readback so only the host's pixels cross the GPU boundary.
+	const bool scale = !cfg.lcd_storage.empty() && (bo.width != cfg.lcd_width || bo.height != cfg.lcd_height);
+	const uint32_t w = scale ? cfg.lcd_width : bo.width, h = scale ? cfg.lcd_height : bo.height;
 	const size_t row = size_t(w) * 4, bytes = row * h;
 	if (!w || !h) return;
 	make_current(ROOT);
@@ -171,8 +175,8 @@ void spike3_gl::impl::read_frame(const buffer_object &bo, uint64_t now_ns)
 	// down, as KMS scans the buffer's memory out with its first row on top (the first run of this, which flipped
 	// them as a window's frame is flipped, showed the boot screen upside down).
 	// b,g,r,x frames (cfg.bgra): read back so, or swapped while the rows are copied
-	const GLenum format = cfg.bgra && read_bgra ? GL_BGRA_EXT : GL_RGBA;
-	const bool swap = cfg.bgra && !read_bgra;
+	const GLenum format = cfg.bgra && read_bgra && !scale ? GL_BGRA_EXT : GL_RGBA;
+	const bool swap = cfg.bgra && format == GL_RGBA;
 	const auto copy_row = [&](uint8_t *dst, const uint8_t *src) {
 		if (swap) core_rgba_to_xrgb(reinterpret_cast<UINT32 *>(dst), src, int(w)); // r,g,b,a to 0x00RRGGBB words (SIMD)
 		else std::memcpy(dst, src, row);
@@ -187,6 +191,23 @@ void spike3_gl::impl::read_frame(const buffer_object &bo, uint64_t now_ns)
 	if (!rb.fbo) api.glGenFramebuffers(1, &rb.fbo);
 	api.glBindFramebuffer(GL_FRAMEBUFFER, rb.fbo);
 	api.glFramebufferTexture2D(GL_FRAMEBUFFER, 0x8CE0 /* COLOR_ATTACHMENT0 */, GL_TEXTURE_2D, bo.texture, 0);
+	if (scale) {
+		constexpr GLenum draw_fb = 0x8ca9, color_attachment = 0x8ce0, color_bit = 0x4000, linear = 0x2601;
+		if (!rb.scaled_fbo) {
+			GLint prev_texture = 0;
+			api.glGetIntegerv(GL_TEXTURE_BINDING_2D, &prev_texture);
+			api.glGenTextures(1, &rb.scaled_texture);
+			api.glBindTexture(GL_TEXTURE_2D, rb.scaled_texture);
+			api.glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+			api.glBindTexture(GL_TEXTURE_2D, GLuint(prev_texture));
+			api.glGenFramebuffers(1, &rb.scaled_fbo);
+			api.glBindFramebuffer(draw_fb, rb.scaled_fbo);
+			api.glFramebufferTexture2D(draw_fb, color_attachment, GL_TEXTURE_2D, rb.scaled_texture, 0);
+		}
+		api.glBindFramebuffer(draw_fb, rb.scaled_fbo);
+		api.glBlitFramebuffer(0, 0, bo.width, bo.height, 0, 0, w, h, color_bit, linear);
+		api.glBindFramebuffer(GL_FRAMEBUFFER, rb.scaled_fbo);
+	}
 	// what the game drew has to be there: its context's commands go first
 	if (api.glFlush) api.glFlush();
 	bool got = false;

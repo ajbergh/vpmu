@@ -30,7 +30,7 @@ std::vector<spike3_machine::board> boards_for(const std::string &folder, bool ne
 	add(8, "pinnode", large);
 	add(9, "pinnode", large);
 	if (acdc) add(10, "pinnode", true);
-	if (folder == "pokemon_le" || folder == "fallout_le") add(10, "spiservonode", folder == "fallout_le");
+	if (folder == "pokemon_le" || folder == "fallout_le") add(10, "pinnode", folder == "fallout_le");
 	return result;
 }
 

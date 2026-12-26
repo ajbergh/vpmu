@@ -66,6 +66,98 @@ struct spike3_video_libs::impl
 		size_t next = 0;
 		bool drained = false;
 	};
+	// Custom AVIOContext supplied by the game. libavformat 59 keeps pb at
+	// AVFormatContext+32. Read on the calling guest thread via its read_packet
+	// callback until EOF, then use the same MP4 sample tables as file input.
+	struct io_state {
+		uint64_t buffer, capacity, opaque, read;
+		std::vector<uint8_t> data;
+	};
+	std::map<uint64_t, io_state> streams;
+	std::map<uint64_t, uint64_t> allocations;
+
+	void read_more(call &c, uint64_t pp, uint64_t pb)
+	{
+		auto &io = streams.at(pb);
+		c.call_guest(io.read, {io.opaque, io.buffer, io.capacity}, [this, pp, pb](call &c) {
+			auto it = streams.find(pb);
+			if (it == streams.end()) { c.ret(int64_t(AVERROR_ENOENT)); return; }
+			auto &io = it->second;
+			const int count = int32_t(c.x(0));
+			if (count <= 0) {
+				open_media(c, pp, "guest stream", std::move(io.data));
+				return;
+			}
+			const size_t offset = io.data.size();
+			if (uint64_t(count) > io.capacity || offset + count > (512u << 20)) { c.ret(int64_t(-22)); return; }
+			io.data.resize(offset + count);
+			if (!c.mem().read(io.buffer, io.data.data() + offset, count)) { c.ret(int64_t(-14)); return; }
+			read_more(c, pp, pb);
+		});
+	}
+
+	void open_media(call &c, uint64_t pp, const std::string &url, std::vector<uint8_t> bytes)
+	{
+		auto &s = *this;
+		uint64_t fmt_guest = s.get<uint64_t>(c, pp, 0);
+		if (!fmt_guest) { fmt_guest = c.hle().alloc(512, 16); s.put<uint64_t>(c, pp, 0, fmt_guest); }
+		impl::format_state st;
+		st.file = std::move(bytes);
+		std::string error;
+		if (!st.mp4.open(st.file.data(), st.file.size(), error)) {
+			s.note("video: " + url + ": " + error);
+			s.put<uint64_t>(c, pp, 0, 0);
+			c.ret(int64_t(AVERROR_ENOENT));
+			return;
+		}
+		const spike3_mp4 &m = st.mp4;
+		// the one video stream and its codec parameters, in guest memory
+		const uint64_t stream = c.hle().alloc(256, 16), par = c.hle().alloc(192, 16), array = c.hle().alloc(16, 16);
+		s.put<uint64_t>(c, array, 0, stream);
+		int64_t first_pts = INT64_MAX;
+		for (const auto &sm : m.samples) first_pts = std::min(first_pts, sm.pts);
+		if (first_pts == INT64_MAX) first_pts = 0;
+		s.put<int32_t>(c, stream, ST_INDEX, 0);
+		s.put<int32_t>(c, stream, ST_TIME_BASE, 1);
+		s.put<int32_t>(c, stream, ST_TIME_BASE + 4, int32_t(m.timescale));
+		s.put<int64_t>(c, stream, ST_START_TIME, first_pts);
+		s.put<int64_t>(c, stream, ST_DURATION, int64_t(m.duration));
+		s.put<int64_t>(c, stream, ST_NB_FRAMES, int64_t(m.samples.size()));
+		// the frame rate as a rational (the first sample's duration, else 30)
+		int32_t fnum = 30, fden = 1;
+		if (m.samples.size() >= 2) {
+			const int64_t delta = m.samples[1].dts - m.samples[0].dts;
+			if (delta > 0) { fnum = int32_t(m.timescale); fden = int32_t(delta); }
+		}
+		for (size_t at : { ST_AVG_FRAME_RATE, ST_R_FRAME_RATE }) {
+			s.put<int32_t>(c, stream, at, fnum);
+			s.put<int32_t>(c, stream, at + 4, fden);
+		}
+		s.put<uint64_t>(c, stream, ST_CODECPAR, par);
+		s.put<int32_t>(c, stream, ST_PTS_WRAP_BITS, 33);
+		s.put<int32_t>(c, par, PAR_TYPE, 0); // AVMEDIA_TYPE_VIDEO
+		s.put<int32_t>(c, par, PAR_ID, m.codec_id);
+		s.put<uint32_t>(c, par, PAR_TAG, m.entry_type);
+		s.put<int32_t>(c, par, PAR_FORMAT, -1);
+		s.put<int32_t>(c, par, PAR_WIDTH, int32_t(m.width));
+		s.put<int32_t>(c, par, PAR_HEIGHT, int32_t(m.height));
+		if (!m.extradata.empty()) {
+			const uint64_t ed = c.hle().alloc(m.extradata.size() + 64, 16);
+			c.mem().write(ed, m.extradata.data(), m.extradata.size());
+			s.put<uint64_t>(c, par, PAR_EXTRADATA, ed);
+			s.put<int32_t>(c, par, PAR_EXTRADATA_SIZE, int32_t(m.extradata.size()));
+		}
+		s.put<int32_t>(c, fmt_guest, FC_NB_STREAMS, 1);
+		s.put<uint64_t>(c, fmt_guest, FC_STREAMS, array);
+		s.put<int64_t>(c, fmt_guest, FC_START_TIME, 0);
+		s.put<int64_t>(c, fmt_guest, FC_DURATION, m.timescale ? int64_t(m.duration * 1000000ull / m.timescale) : 0);
+		s.put<int64_t>(c, fmt_guest, FC_BIT_RATE, 0);
+		s.note("video: opened " + url + ": " + std::to_string(m.width) + "x" + std::to_string(m.height) + ", " +
+			(m.codec_id == CODEC_ID_HEVC ? "HEVC" : "H.264") + ", " + std::to_string(m.samples.size()) + " samples");
+		s.formats[fmt_guest] = std::move(st);
+		c.ret(0);
+	}
+
 	std::map<uint64_t, format_state> formats; // by AVFormatContext guest pointer
 	struct decoder_state
 	{
@@ -143,11 +235,27 @@ void spike3_video_libs::start(std::function<void (const std::string &)> log,
 	s.formats.clear();
 	s.decoders.clear();
 	s.desc_pool.clear();
+	s.streams.clear();
+	s.allocations.clear();
 	s.packet_caps.clear();
 	s.packet_pool.clear();
 
 	// ---- libavutil
 	s.avutil = {
+		{ "av_free", [&s](call &c) {
+			auto it = s.allocations.find(c.x(0));
+			if (it != s.allocations.end()) {
+				c.mem().unmap(it->first, it->second);
+				s.allocations.erase(it);
+			}
+		} },
+		{ "av_malloc", [&s](call &c) {
+			const auto size = c.x(0);
+			if (!size || size > (512u << 20)) { c.ret(0); return; }
+			const auto addr = c.mem().map(0, size, spike3_memory::PROT_READ | spike3_memory::PROT_WRITE);
+			if (addr) s.allocations[addr] = size;
+			c.ret(addr);
+		} },
 		{ "av_frame_alloc", [](call &c) { c.ret(c.hle().alloc(512, 16)); } },
 		{ "av_frame_free", [&s](call &c) {
 			// (AVFrame **frame)
@@ -381,6 +489,25 @@ void spike3_video_libs::start(std::function<void (const std::string &)> log,
 
 	// ---- libavformat
 	s.avformat = {
+		{ "avio_alloc_context", [&s](call &c) {
+			if (!c.x(0) || !c.x(1) || c.x(1) > (512u << 20) || !c.x(4)) { c.ret(0); return; }
+			const auto pb = c.hle().alloc(256, 16);
+			if (pb) {
+				s.streams[pb] = { c.x(0), c.x(1), c.x(3), c.x(4), {} };
+				s.put<uint64_t>(c, pb, 8, c.x(0));
+				s.put<int32_t>(c, pb, 16, int32_t(c.x(1)));
+			}
+			c.ret(pb);
+		} },
+		{ "avio_context_free", [&s](call &c) {
+			if (!c.x(0)) return;
+			auto it = s.streams.find(s.get<uint64_t>(c, c.x(0), 0));
+			if (it != s.streams.end()) {
+				// The caller releases its buffer separately with av_free.
+				s.streams.erase(it);
+			}
+			s.put<uint64_t>(c, c.x(0), 0, 0);
+		} },
 		{ "avformat_alloc_context", [](call &c) { c.ret(c.hle().alloc(512, 16)); } },
 		{ "avformat_open_input", [&s](call &c) {
 			// (AVFormatContext **ps, const char *url, const AVInputFormat *fmt, AVDictionary **options)
@@ -388,69 +515,16 @@ void spike3_video_libs::start(std::function<void (const std::string &)> log,
 			s.note("avformat_open_input(\"" + url + "\")");
 			const uint64_t pp = c.x(0);
 			if (!pp) { c.ret(int64_t(AVERROR_ENOENT)); return; }
+			const auto fmt = s.get<uint64_t>(c, pp, 0);
+			const auto pb = fmt ? s.get<uint64_t>(c, fmt, 32) : 0;
+			if (s.streams.count(pb)) { s.read_more(c, pp, pb); return; }
 			std::vector<uint8_t> bytes;
 			if (url.empty() || !s.read_file || !s.read_file(url, bytes) || bytes.empty()) {
 				s.put<uint64_t>(c, pp, 0, 0);
 				c.ret(int64_t(AVERROR_ENOENT));
 				return;
 			}
-			uint64_t fmt_guest = s.get<uint64_t>(c, pp, 0);
-			if (!fmt_guest) { fmt_guest = c.hle().alloc(512, 16); s.put<uint64_t>(c, pp, 0, fmt_guest); }
-			impl::format_state st;
-			st.file = std::move(bytes);
-			std::string error;
-			if (!st.mp4.open(st.file.data(), st.file.size(), error)) {
-				s.note("video: " + url + ": " + error);
-				s.put<uint64_t>(c, pp, 0, 0);
-				c.ret(int64_t(AVERROR_ENOENT));
-				return;
-			}
-			const spike3_mp4 &m = st.mp4;
-			// the one video stream and its codec parameters, in guest memory
-			const uint64_t stream = c.hle().alloc(256, 16), par = c.hle().alloc(192, 16), array = c.hle().alloc(16, 16);
-			s.put<uint64_t>(c, array, 0, stream);
-			int64_t first_pts = INT64_MAX;
-			for (const auto &sm : m.samples) first_pts = std::min(first_pts, sm.pts);
-			if (first_pts == INT64_MAX) first_pts = 0;
-			s.put<int32_t>(c, stream, ST_INDEX, 0);
-			s.put<int32_t>(c, stream, ST_TIME_BASE, 1);
-			s.put<int32_t>(c, stream, ST_TIME_BASE + 4, int32_t(m.timescale));
-			s.put<int64_t>(c, stream, ST_START_TIME, first_pts);
-			s.put<int64_t>(c, stream, ST_DURATION, int64_t(m.duration));
-			s.put<int64_t>(c, stream, ST_NB_FRAMES, int64_t(m.samples.size()));
-			// the frame rate as a rational (the first sample's duration, else 30)
-			int32_t fnum = 30, fden = 1;
-			if (m.samples.size() >= 2) {
-				const int64_t delta = m.samples[1].dts - m.samples[0].dts;
-				if (delta > 0) { fnum = int32_t(m.timescale); fden = int32_t(delta); }
-			}
-			for (size_t at : { ST_AVG_FRAME_RATE, ST_R_FRAME_RATE }) {
-				s.put<int32_t>(c, stream, at, fnum);
-				s.put<int32_t>(c, stream, at + 4, fden);
-			}
-			s.put<uint64_t>(c, stream, ST_CODECPAR, par);
-			s.put<int32_t>(c, stream, ST_PTS_WRAP_BITS, 33);
-			s.put<int32_t>(c, par, PAR_TYPE, 0); // AVMEDIA_TYPE_VIDEO
-			s.put<int32_t>(c, par, PAR_ID, m.codec_id);
-			s.put<uint32_t>(c, par, PAR_TAG, m.entry_type);
-			s.put<int32_t>(c, par, PAR_FORMAT, -1);
-			s.put<int32_t>(c, par, PAR_WIDTH, int32_t(m.width));
-			s.put<int32_t>(c, par, PAR_HEIGHT, int32_t(m.height));
-			if (!m.extradata.empty()) {
-				const uint64_t ed = c.hle().alloc(m.extradata.size() + 64, 16);
-				c.mem().write(ed, m.extradata.data(), m.extradata.size());
-				s.put<uint64_t>(c, par, PAR_EXTRADATA, ed);
-				s.put<int32_t>(c, par, PAR_EXTRADATA_SIZE, int32_t(m.extradata.size()));
-			}
-			s.put<int32_t>(c, fmt_guest, FC_NB_STREAMS, 1);
-			s.put<uint64_t>(c, fmt_guest, FC_STREAMS, array);
-			s.put<int64_t>(c, fmt_guest, FC_START_TIME, 0);
-			s.put<int64_t>(c, fmt_guest, FC_DURATION, m.timescale ? int64_t(m.duration * 1000000ull / m.timescale) : 0);
-			s.put<int64_t>(c, fmt_guest, FC_BIT_RATE, 0);
-			s.formats[fmt_guest] = std::move(st);
-			s.note("video: opened " + url + ": " + std::to_string(m.width) + "x" + std::to_string(m.height) + ", " +
-				(m.codec_id == CODEC_ID_HEVC ? "HEVC" : "H.264") + ", " + std::to_string(m.samples.size()) + " samples");
-			c.ret(0);
+			s.open_media(c, pp, url, std::move(bytes));
 		} },
 		{ "avformat_find_stream_info", [&s](call &c) { c.ret(s.formats.count(c.x(0)) ? 0 : int64_t(AVERROR_ENOENT)); } },
 		{ "av_find_best_stream", [&s](call &c) {

@@ -4,7 +4,7 @@
 // Facts from Kiki machine profiles. Empty digest means an unverified version.
 S3_SET(s3ac_0870, "AC/DC Remastered", "ac_dc_remastered", "ac_dc_remastered", "0.87.0", "58bde587760624b415196b191d2fb6ff4871e1cbafe432e30d55b312af2de335", 1)
 S3_SET(s3fole_0800, "Fallout LE", "fallout_le", "fallout_le", "0.80.0", "36df41a3bbb7db87e9be4a96d3f9f12a57a6e36ea73ea894eeb40ffb2fd9cad3", 0)
-S3_SET(s3fop_0800, "Fallout Pro", "fallout_pro", "fallout_pro", "0.80.0", "", 1)
+S3_SET(s3fop_0800, "Fallout Pro", "fallout_pro", "fallout_pro", "0.80.0", "375a73bcfe562d962fb110d82d6174fb30fc3a41f29e41650ab090989843cb33", 1)
 S3_SET(s3fop_0810, "Fallout Pro", "fallout_pro", "fallout_pro", "0.81.0", "1e14ad809578f7bef92e4dcf2fdef49090c1187b3ac4044413d4b76e52e79de0", 1)
 S3_SET(s3pkle_0810, "Pokemon LE", "pokemon_le", "pokemon_le", "0.81.0", "", 0)
 S3_SET(s3pkle_0820, "Pokemon LE", "pokemon_le", "pokemon_le", "0.82.0", "", 0)
