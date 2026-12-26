@@ -51,6 +51,8 @@ public:
 		// where it can be: it must stay writable at a stable address until emulation stops
 		std::span<uint8_t> lcd_storage;
 		bool bgra = false;
+		void *native_window = nullptr; // standalone EGL presentation, bypass CPU readback
+		int window_width = 0, window_height = 0;
 		// The decoded video clips' pictures: an EGLImage of a dma-buf that is one of these (not a GBM
 		// buffer object) is uploaded from its pixels (spike3_hle_video.h)
 		spike3_video_frames *video_frames = nullptr;
@@ -67,6 +69,7 @@ public:
 	// The stand-in libraries, for spike3_linux::config::stand_ins
 	std::vector<spike3_hle::stand_in> libraries();
 	bool drawing() const;
+	uint64_t delivered() const; // successful swaps or frame callbacks
 	uint64_t frames() const;   // pictures the game has flipped to the panel
 
 	struct impl;

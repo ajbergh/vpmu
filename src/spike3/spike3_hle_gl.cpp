@@ -24,7 +24,16 @@ const EGLint PBUFFER_CONFIG[] = { EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_S
 } // anonymous namespace
 
 spike3_gl::spike3_gl(spike3_drm &drm) : m_impl(std::make_unique<impl>(drm)) {}
-spike3_gl::~spike3_gl() = default;
+spike3_gl::~spike3_gl()
+{
+	auto &s = *m_impl;
+	if (s.window_surface) {
+		s.api.eglMakeCurrent(s.display, nullptr, nullptr, nullptr);
+		s.api.eglDestroySurface(s.display, s.window_surface);
+	}
+}
+
+uint64_t spike3_gl::delivered() const { return m_impl->delivered; }
 
 bool spike3_gl::drawing() const { return m_impl->host; }
 uint64_t spike3_gl::frames() const { return m_impl->flips; }
@@ -61,6 +70,17 @@ bool spike3_gl::impl::start_host()
 	share_root = root;
 	if (!api.eglMakeCurrent(display, pbuffer, pbuffer, root)) { log("gl: eglMakeCurrent failed - nothing is drawn"); return false; }
 	host_bound.context = ROOT;
+	if (cfg.native_window) {
+		window_surface = api.eglCreateWindowSurface(display, config, cfg.native_window, nullptr);
+		if (window_surface && api.eglMakeCurrent(display, window_surface, window_surface, root)) {
+			api.eglSwapInterval(display, 0); // the emulation loop owns the playback clock
+			log("gl: direct EGL window presentation");
+		} else {
+			if (window_surface) api.eglDestroySurface(display, window_surface);
+			window_surface = nullptr;
+			log("gl: window surface unavailable, using CPU readback");
+		}
+	}
 	const char *ext = reinterpret_cast<const char *>(api.glGetString(GL_EXTENSIONS));
 	const char *renderer = reinterpret_cast<const char *>(api.glGetString(GL_RENDERER));
 	etc1 = ext && std::strstr(ext, "GL_OES_compressed_ETC1_RGB8_texture");
@@ -77,7 +97,8 @@ void spike3_gl::impl::make_current(uint64_t context)
 	if (host_bound.context == context) return;
 	auto it = contexts.find(context);
 	void *ctx = it == contexts.end() ? nullptr : it->second;
-	if (!api.eglMakeCurrent(display, ctx ? pbuffer : nullptr, ctx ? pbuffer : nullptr, ctx))
+	void *surface = context == ROOT && window_surface ? window_surface : (ctx ? pbuffer : nullptr);
+	if (!api.eglMakeCurrent(display, surface, surface, ctx))
 		note_once("makecurrent", "gl: eglMakeCurrent failed (" + std::to_string(api.eglGetError()) + ")");
 	host_bound.context = context;
 }
@@ -119,6 +140,24 @@ void spike3_gl::impl::present(uint32_t fb, bool page_flip, uint64_t now_ns)
 	if (h == bo_by_handle.end()) { note_once("flip-nobo", "gl: a flip to a framebuffer that is no buffer object of the game's GBM"); return; }
 	const buffer_object &bo = bos[h->second];
 	if (!bo.texture) { note_once("flip-notex", "gl: a flip to a buffer the game has drawn nothing into yet"); return; }
+	if (window_surface) {
+		make_current(ROOT);
+		if (!rb.fbo) api.glGenFramebuffers(1, &rb.fbo);
+		constexpr GLenum read_fb = 0x8ca8, color_attachment = 0x8ce0, color_bit = 0x4000, linear = 0x2601;
+		api.glBindFramebuffer(read_fb, rb.fbo);
+		api.glFramebufferTexture2D(read_fb, color_attachment, GL_TEXTURE_2D, bo.texture, 0);
+		// KMS row zero is the top row. EGL window coordinates start at the bottom.
+		api.glBlitFramebuffer(0, 0, bo.width, bo.height, 0, cfg.window_height, cfg.window_width, 0, color_bit, linear);
+		api.glBindFramebuffer(read_fb, 0);
+		if (!api.glGetError() && api.eglSwapBuffers(display, window_surface)) {
+			delivered++;
+			return;
+		}
+		log("gl: direct presentation failed, using CPU readback");
+		api.eglMakeCurrent(display, pbuffer, pbuffer, share_root);
+		api.eglDestroySurface(display, window_surface);
+		window_surface = nullptr;
+	}
 	read_frame(bo, now_ns);
 }
 

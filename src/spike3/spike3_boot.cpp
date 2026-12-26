@@ -127,6 +127,7 @@ public:
 		UpdateWindow(m_hwnd);
 		return true;
 	}
+	HWND handle() const { return m_hwnd; }
 	void update(const uint8_t *pixels, uint32_t width, uint32_t height)
 	{
 		m_width = width;
@@ -187,6 +188,9 @@ private:
 			EndPaint(hwnd, &ps);
 			return 0;
 		}
+		case WM_CLOSE:
+			if (self) self->m_closed = true;
+			return 0;
 		case WM_DESTROY:
 			PostQuitMessage(0);
 			return 0;
@@ -201,12 +205,12 @@ private:
 	bool m_closed = false;
 };
 
-// The card's sound as it is made: stereo 16-bit 44.1 kHz PCM through the system's waveOut, six 100 ms
-// buffers (600 ms in flight)
+// Submit stereo PCM in 10 ms blocks. Keep enough for the guest's 40 ms writes,
+// with a hard limit on both device and pending audio after host stalls.
 class audio_out
 {
 public:
-	static constexpr size_t BUFFERS = 6, FRAMES = 4410, SAMPLES = FRAMES * 2;
+	static constexpr size_t BUFFERS = 10, FRAMES = 441, SAMPLES = FRAMES * 2;
 	bool open()
 	{
 		WAVEFORMATEX wf{};
@@ -225,16 +229,29 @@ public:
 	}
 	void push(const std::vector<int16_t> &samples)
 	{
+		if (!m_wo) return;
 		m_pending.insert(m_pending.end(), samples.begin(), samples.end());
+		if (m_pending.size() > BUFFERS * SAMPLES) {
+			const size_t excess = m_pending.size() - BUFFERS * SAMPLES;
+			dropped += excess / 2;
+			m_pending.erase(m_pending.begin(), m_pending.begin() + excess);
+		}
 	}
+	size_t gaps = 0, dropped = 0, queued = 0;
 	void pump()
 	{
+		if (!m_wo) return;
+		const size_t previous = queued;
+		queued = 0;
 		for (size_t i = 0; i < m_headers.size(); i++) {
 			if (m_busy[i] && (m_headers[i].dwFlags & WHDR_DONE)) {
 				waveOutUnprepareHeader(m_wo, &m_headers[i], sizeof(WAVEHDR));
 				m_busy[i] = false;
 			}
+			if (m_busy[i]) queued++;
 		}
+		if (!queued && previous) gaps++;
+		if (!queued && m_pending.size() < 8 * SAMPLES) return;
 		for (size_t i = 0; i < m_headers.size() && m_pending.size() >= SAMPLES; i++) {
 			if (m_busy[i]) continue;
 			std::copy(m_pending.begin(), m_pending.begin() + SAMPLES, m_data[i].begin());
@@ -244,7 +261,7 @@ public:
 			h.lpData = reinterpret_cast<LPSTR>(m_data[i].data());
 			h.dwBufferLength = DWORD(SAMPLES * 2);
 			if (waveOutPrepareHeader(m_wo, &h, sizeof(WAVEHDR)) != MMSYSERR_NOERROR) continue;
-			if (waveOutWrite(m_wo, &h, sizeof(WAVEHDR)) == MMSYSERR_NOERROR) m_busy[i] = true;
+			if (waveOutWrite(m_wo, &h, sizeof(WAVEHDR)) == MMSYSERR_NOERROR) { m_busy[i] = true; queued++; }
 			else waveOutUnprepareHeader(m_wo, &h, sizeof(WAVEHDR));
 		}
 	}
@@ -365,6 +382,9 @@ int main(int argc, char **argv)
 	if (!mem.ok()) { std::fprintf(stderr, "the host would not reserve the guest's address space\n"); return 1; }
 	spike3_cpu cpu(mem);
 	spike3_linux os(cpu, mem);
+#if defined(_WIN32)
+	frame_window viewer; // the native window outlives the machine's EGL surface
+#endif
 	spike3_machine machine(mem);
 
 	// the title's folder on the host, for the node firmware, the bridge's and the power board's images
@@ -396,13 +416,15 @@ int main(int argc, char **argv)
 	mcfg.display.bgra = false;
 	bool audio_live = false;
 #if defined(_WIN32)
-	frame_window viewer;
 	audio_out sound_out;
 	if (window) {
 		if (!viewer.open("Spike 3 - " + title)) {
 			std::fprintf(stderr, "[spike3] --window: the window could not be created\n");
 			return 1;
 		}
+		mcfg.display.native_window = viewer.handle();
+		mcfg.display.window_width = 960;
+		mcfg.display.window_height = 540;
 		mcfg.display.bgra = true; // 0x00RRGGBB words: a DIB
 		mcfg.display.want_frame = [](uint64_t, uint64_t) { return true; };
 		mcfg.display.on_frame = [&](const uint8_t *pixels, uint32_t w, uint32_t h, uint64_t, uint64_t) { viewer.update(pixels, w, h); };
@@ -461,6 +483,11 @@ int main(int argc, char **argv)
 	}
 
 	const auto began = std::chrono::steady_clock::now();
+#if defined(_WIN32)
+	auto epoch = began, report = began;
+	uint64_t previous_frames = 0;
+	if (window) timeBeginPeriod(1);
+#endif
 	const uint64_t slice = cfg.clock_hz / 100; // 10 ms of emulated time
 	uint64_t total = 0;
 	const uint64_t limit = uint64_t(seconds * double(cfg.clock_hz));
@@ -576,15 +603,20 @@ int main(int argc, char **argv)
 #if defined(_WIN32)
 		if (audio_live) sound_out.pump();
 		if (window) {
-			// the panel and the sound run on the wall clock: a slice waits when the emulation is ahead
-			// of real time (it never sleeps when behind: it catches up instead)
-			const auto target = began + std::chrono::duration_cast<std::chrono::steady_clock::duration>(
-				std::chrono::duration<double>(double(total) / double(cfg.clock_hz)));
-			const auto now_wall = std::chrono::steady_clock::now();
-			if (now_wall < target) {
-				const auto wait = target - now_wall;
-				const auto cap = std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::milliseconds(3));
-				std::this_thread::sleep_for(wait < cap ? wait : cap);
+			using namespace std::chrono;
+			const auto elapsed = duration_cast<steady_clock::duration>(duration<double>(now_s));
+			const auto wall_now = steady_clock::now();
+			// Pay the full wait when ahead. Never replay seconds of boot debt at turbo speed.
+			if (wall_now > epoch + elapsed + milliseconds(50)) epoch = wall_now - elapsed;
+			std::this_thread::sleep_until(epoch + elapsed);
+			const double interval = duration<double>(wall_now - report).count();
+			if (interval >= 2) {
+				const auto frames = machine.graphics().delivered();
+				std::fprintf(stderr, "[live] wall %.2f guest %.2f presented/s %.1f audio %zu ms empty %zu dropped %zu frames\n",
+					duration<double>(wall_now - began).count(), duration<double>(elapsed).count(),
+					double(frames - previous_frames) / interval, sound_out.queued * 10, sound_out.gaps, sound_out.dropped);
+				previous_frames = frames;
+				report = wall_now;
 			}
 		}
 #endif
@@ -615,6 +647,9 @@ int main(int argc, char **argv)
 			inv.switches.size(), (unsigned long long)inv.class_base[1], inv.drivers.size(), (unsigned long long)inv.class_base[2],
 			inv.lamps.size(), (unsigned long long)inv.class_base[3], inv.found ? "" : " (no master table found)");
 	}
+#if defined(_WIN32)
+	if (window) timeEndPeriod(1);
+#endif
 	const double wall = std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count();
 	std::fprintf(stderr, "[spike3] %s after %.1f s of emulated time in %.1f s (%llu system calls)\n",
 		os.state() == spike3_linux::status::running ? "still running" : ("stopped: " + os.stop_reason()).c_str(),
