@@ -212,7 +212,9 @@ bool score_array(const master_table &m, int cls, const std::vector<uint16_t> &ma
 bool detect_class(const reader &r, spike3_memory &mem, const master_table &m, int cls, uint64_t image_base, uint64_t image_end, array_hit &best)
 {
 	const class_layout L = layout_of(cls);
-	std::set<uint64_t> starts;
+	// Pages and offsets are already visited in ascending order. Reject runs shorter
+	// than the five records required below before allocating any candidate storage.
+	std::vector<uint64_t> starts;
 	for (uint64_t page = image_base & ~(spike3_memory::PAGE_SIZE - 1); page < image_end; page += spike3_memory::PAGE_SIZE) {
 		if (!mem.is_mapped(page)) continue;
 		const uint8_t *hp = mem.host(page, spike3_memory::PAGE_SIZE, false);
@@ -220,7 +222,12 @@ bool detect_class(const reader &r, spike3_memory &mem, const master_table &m, in
 			uint16_t idx = 0;
 			if (hp) idx = uint16_t(hp[o] | (uint16_t(hp[o + 1]) << 8));
 			else if (!mem.read(page + o, &idx, 2)) continue;
-			if (idx > 0 && idx < m.count && m.cls[idx] == cls) starts.insert(page + o - L.mi_off);
+			if (!idx || idx >= m.count || m.cls[idx] != cls) continue;
+			unsigned k = 1;
+			for (; k < 5; k++) {
+				if (!r.u16(page + o + k * L.stride, idx) || !idx || idx >= m.count || m.cls[idx] != cls) break;
+			}
+			if (k == 5) starts.push_back(page + o - L.mi_off);
 		}
 	}
 	bool any = false;
