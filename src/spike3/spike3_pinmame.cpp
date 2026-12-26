@@ -1,0 +1,202 @@
+// license:BSD-3-Clause
+
+// PinMAME owns the playback clock. The guest starts with eight seconds of
+// kernel uptime, so the inventory deadline is relative to os.start().
+#include "spike3_public.h"
+#include "spike3_root.h"
+#include "spike3_cpu.h"
+#include "spike3_memory.h"
+#include "../spike2/spike2_crypto.h"
+
+#include <algorithm>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <memory>
+#ifdef _WIN32
+#define NOMINMAX
+#include <windows.h>
+#endif
+
+namespace {
+struct profile {
+	const char *set, *stem, *folder, *version, *digest;
+	bool large;
+};
+#define S3_SET(id, title, stem, folder, version, digest, large) { #id, stem, folder, version, digest, large },
+constexpr profile profiles[] = {
+#include "spike3_sets.inc"
+};
+#undef S3_SET
+
+std::string angle()
+{
+	for (const char *key : { "SPIKE3_ANGLE", "SPIKE2_ANGLE" })
+		if (auto dir = std::getenv(key); dir && *dir) return dir;
+#ifdef _WIN32
+	HMODULE module = nullptr;
+	char path[MAX_PATH];
+	if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+		reinterpret_cast<LPCSTR>(&angle), &module) && GetModuleFileNameA(module, path, MAX_PATH))
+		return std::filesystem::path(path).parent_path().string();
+#endif
+	return ".";
+}
+
+struct session {
+	spike3_memory mem;
+	spike3_cpu cpu{mem};
+	spike3_linux os{cpu, mem};
+	spike3_machine board{mem};
+	std::vector<uint8_t> pixels, saved;
+	unsigned sequence = 0;
+	uint64_t inventory_due = 0;
+	void (*log)(const char *);
+	bool stopped = false;
+};
+std::unique_ptr<session> active;
+std::string table_images;
+
+bool matches(const std::string &path, const profile &p)
+{
+	auto file = spike3_root::read_host_file(path);
+	if (file.empty()) return false;
+
+	uint8_t hash[32];
+	spike2_crypto::sha256(file.data(), file.size(), hash);
+	const char digits[] = "0123456789abcdef";
+	std::string digest;
+	for (uint8_t byte : hash) {
+		digest += digits[byte >> 4];
+		digest += digits[byte & 15];
+	}
+	if (*p.digest) return digest == p.digest;
+	for (auto &other : profiles) if (digest == other.digest) return false;
+	return true;
+}
+const profile *resolve(const char *set, const char *root, std::string &base)
+{
+	const profile *p = nullptr;
+	for (auto &entry : profiles) if (!std::strcmp(entry.set, set)) p = &entry;
+	if (!p) return nullptr;
+	base = root;
+	if (base.empty()) {
+		const char *images = table_images.empty() ? std::getenv("SPIKE3_IMAGES") : table_images.c_str();
+		if (!images || !*images) return nullptr;
+		base = std::string(images) + "/" + p->stem + "-" + p->version;
+		if (!std::filesystem::exists(base)) base = std::string(images) + "/" + p->folder + "-" + p->version;
+	}
+	return p;
+}
+}
+
+void s3_images(const char *directory)
+{
+	table_images = directory ? directory : "";
+}
+
+int s3_present(const char *set, const char *root)
+try {
+	std::string base;
+	const auto *p = resolve(set, root, base);
+	return p && std::filesystem::is_regular_file(base + "/games/" + p->folder + "/game");
+} catch (const std::exception &) { return 0; }
+
+int s3_start(const char *set, const char *root, const uint8_t *nv, unsigned size, void (*log_line)(const char *))
+try {
+	if (active) return 0;
+	std::string base;
+	const auto *p = resolve(set, root, base);
+	if (!p) { log_line("Missing extracted Spike 3 ROM folder or SPIKE3_IMAGES"); return 0; }
+	const std::string game = std::string("/games/") + p->folder + "/game";
+	if (!matches(base + game, *p)) { log_line("Missing game or executable hash mismatch"); return 0; }
+	if (!*p->digest) log_line("No executable hash available for this release. Version unverified.");
+	auto owned = std::make_unique<session>();
+	session &s = *owned;
+	s.log = log_line;
+	if (!s.mem.ok()) { log_line("Guest address space unavailable"); return 0; }
+	spike3_machine::config board;
+	spike3_linux::config cfg;
+	spike3_root::configure(board, cfg, base, p->folder, game, "000000");
+	board.boards = spike3_titles::boards_for(p->folder, p->large);
+	cfg.log = board.log = [log_line](const std::string &msg) { log_line(msg.c_str()); };
+	s.pixels.resize(S3_WIDTH * S3_HEIGHT * 4);
+	board.display.lcd_width = S3_WIDTH;
+	board.display.lcd_height = S3_HEIGHT;
+	board.display.lcd_storage = s.pixels;
+	board.display.bgra = true;
+	board.display.gl_dir = angle();
+	board.display.want_frame = [](uint64_t, uint64_t) { return true; };
+	board.display.on_frame = [&s](const uint8_t *, uint32_t w, uint32_t h, uint64_t, uint64_t) {
+		if (w == S3_WIDTH && h == S3_HEIGHT) ++s.sequence;
+	};
+	s.board.start(board);
+	if (!s.board.graphics().drawing()) { log_line("ANGLE unavailable. Set SPIKE3_ANGLE."); return 0; }
+	s.board.configure(cfg);
+	if (size && !s.os.vfs().load(nv, size)) { log_line("Invalid Spike 3 NVRAM"); return 0; }
+	std::string error;
+	if (!s.os.start(cfg, error)) { log_line(error.c_str()); return 0; }
+	s.inventory_due = s.os.now_ns() + 500000000;
+	active = std::move(owned);
+	return 1;
+} catch (const std::exception &e) {
+	log_line(e.what());
+	return 0;
+}
+
+void s3_run(int us)
+{
+	if (!active || active->stopped || us <= 0) return;
+	session &s = *active;
+	try {
+		if (s.os.run(int64_t(us) * 1500) != spike3_linux::status::running) {
+			s.stopped = true;
+			s.log(s.os.stop_reason().c_str());
+		}
+		if (!s.board.inventory().found && s.os.now_ns() >= s.inventory_due) {
+			s.board.load_inventory(s.os.program_end());
+			s.inventory_due = s.os.now_ns() + 1000000000;
+			if (s.board.inventory().found) s.log("Device inventory ready");
+		}
+	} catch (const std::exception &e) {
+		s.stopped = true;
+		s.log(e.what());
+	}
+}
+
+void s3_stop() { active.reset(); }
+
+unsigned s3_save(uint8_t *dst, unsigned capacity)
+{
+	if (!active || active->stopped) return 0;
+	auto &s = *active;
+	if (!dst) s.saved = s.os.vfs().save();
+	else if (capacity >= s.saved.size()) std::memcpy(dst, s.saved.data(), s.saved.size());
+	else return 0;
+	return unsigned(s.saved.size());
+}
+
+void s3_io(int (*read_switch)(int), uint8_t *sol, unsigned nsol, uint8_t *lamp, unsigned nlamp)
+{
+	std::memset(sol, 0, nsol);
+	if (lamp) std::memset(lamp, 0, nlamp);
+	if (!active || active->stopped) return;
+	auto &s = *active;
+	const uint64_t now = s.os.now_ns();
+	for (auto &sw : s.board.inventory().switches)
+		s.board.set_switch(uint8_t(sw.node), uint8_t(sw.bit), read_switch(sw.manual_id) != 0, now);
+	s.board.outputs().sample(now, sol, nsol, lamp, nlamp);
+}
+
+const uint8_t *s3_lcd(unsigned *sequence)
+{
+	*sequence = active ? active->sequence : 0;
+	return *sequence ? active->pixels.data() : nullptr;
+}
+
+void s3_audio(int16_t **channels, int frames)
+{
+	for (int c = 0; c < 2; ++c) std::fill_n(channels[c], frames, 0);
+	if (!active || active->stopped) return;
+	active->board.audio().mix(channels, frames);
+}

@@ -36,7 +36,7 @@ std::string SystemScriptFor(const std::string& sourceFile)
    // Spike 1 games too. spike2.c holds every Spike 2 game (the modified cards made for it too), cgcpf.c Chicago
    // Gaming's own board (Pulp Fiction)
    const std::string file = Lower(sourceFile);
-   if (file == "spike2.c"sv)
+   if (file == "spike2.c"sv || file == "spike3_sets.inc"sv || file == "spike3.c"sv)
       return "spike2";
    if (file == "cgcpf.c"sv)
       return "cgc";

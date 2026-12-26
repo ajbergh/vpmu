@@ -42,6 +42,7 @@ set(_PINMAME_SPIKE3_SOURCES
    src/spike3/spike3_memory.cpp
    src/spike3/spike3_netbridge.cpp
    src/spike3/spike3_nodes.cpp
+   src/spike3/spike3_pinmame.cpp
    src/spike3/spike3_root.cpp
    src/spike3/spike3_titles.cpp
    src/spike3/spike3_vfs.cpp
@@ -97,4 +98,12 @@ function(pinmame_enable_spike3 target)
    if(NOT TARGET spike3)
       _pinmame_spike3_add_libraries(${target})
    endif()
+   target_sources(${target} PRIVATE
+      ${_PINMAME_SPIKE3_LIST_DIR}/../src/wpc/spike3.c
+      $<TARGET_OBJECTS:spike3>)
+   if(NOT PINMAME_SPIKE2)
+      target_sources(${target} PRIVATE ${_PINMAME_SPIKE3_LIST_DIR}/../src/spike2/spike2_crypto.cpp)
+   endif()
+   set_property(TARGET ${target} APPEND PROPERTY LINK_LIBRARIES dynarmic)
+   target_compile_definitions(${target} PRIVATE HAS_SPIKE3=1)
 endfunction()

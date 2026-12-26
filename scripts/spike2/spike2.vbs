@@ -141,6 +141,14 @@ Private Sub spike2Cabinet(ByVal aGame)
 			swCoin1 = 86 : swCoin2 = 87 : swCoin3 = 88 : swCoin4 = 89
 			swStartButton = 83 : swTournament = 84 : swLaunch = 80 : swTilt = 91 : swSlamTilt = 94
 			swLLFlip = 9 : swLRFlip = 10 : swCoinDoor = 124
+		Case "s3ac", "s3tf", "s3pkle", "s3pkp", "s3fole", "s3fop", "s3wd", "s3sw"
+			' Spike 3 cabinet defaults, verified on AC/DC Remastered and Transformers LE
+			swCoin1 = 96 : swCoin2 = 97 : swCoin3 = 98 : swCoin4 = 99
+			swStartButton = 93 : swTournament = 94 : swLaunch = 90 : swTilt = 101 : swSlamTilt = 104
+			swLLFlip = 9 : swLRFlip = 10 : swCoinDoor = 1024
+			If title = "s3ac" Or title = "s3fop" Or title = "s3fole" Then swULFlip = 13
+			If title = "s3ac" Or title = "s3tf" Then swURFlip = 14
+			swDip1 = 1001 : swEnter = 1009 : swUp = 1010 : swDown = 1011 : swCancel = 1012
 		Case "dnd"                      ' Dungeons & Dragons: an upper right flipper on the right button's second leaf, the Action Button on the lockdown bar
 			swCoin1 = 96 : swCoin2 = 97 : swCoin3 = 98 : swCoin4 = 99
 			swStartButton = 93 : swTournament = 94 : swLaunch = 90 : swTilt = 101 : swSlamTilt = 104
