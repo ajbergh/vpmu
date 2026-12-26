@@ -116,7 +116,7 @@ static int spike3_sw2m(int n)
 static int spike3_m2sw(int col, int row)
 {
 	int n = col * 8 + row;
-	return n <= 104 ? exchange(n) : n <= 124 ? n + 896 : n == 125 ? 1024 : n == 126 ? 105 : 0;
+	return n <= 104 ? exchange(n) : n <= 124 ? n + 896 : n == 125 ? 1024 : n == 126 ? 105 : 106;
 }
 static int spike3_lamp2m(int n) { return n + 7; }
 static int spike3_m2lamp(int col, int row) { return (col - 1) * 8 + row + 1; }
@@ -211,6 +211,9 @@ static MACHINE_INIT(spike3)
 	memset(sol, 0, sizeof(sol));
 	find_root(name, root, sizeof(root));
 	core_setSw(1024, 1);
+	coreGlobals.nSolenoids = CORE_MODOUT_SOL_MAX;
+	coreGlobals.nLamps = CORE_MODOUT_LAMP_MAX;
+	coreGlobals.nGI = 0;
 	core_set_pwm_output_driver_value(CORE_MODOUT_LAMP0, coreGlobals.nLamps);
 	core_set_pwm_output_driver_value(CORE_MODOUT_SOL0, coreGlobals.nSolenoids);
 	running = s3_start(name, root, nvBlock, nvSize, spike3_log);

@@ -6,8 +6,8 @@
 // commands and the lamp writes. Kiki's protocol document ("Cmd 0x41", "Confirmed 0x40 long-form
 // wrapper behavior", "Confirmed 0x41 long-form CoilConfig") gives the layouts:
 //
-//   0x40  CoilTrigger, long form (11 bytes with the checksum): [cmd][driver][secondary]
-//         [kick PWM LE16][hold level][hold PWM LE16][duration LE16][checksum] (the 0x31 config is the
+//   0x40  CoilTrigger, long form (11 bytes with the checksum): [cmd][driver][kick level]
+//         [kick ms LE16][hold level][hold ms LE16][two trailing bytes][checksum] (the 0x31 config is the
 //         same in wire-format notes); short form: [cmd][driver][checksum]; 0x4D releases the driver
 //   0x41  CoilConfig/rule: [cmd][driver][checksum] clears the driver's rule; longer: its configuration
 //   0x80-0xBF  SetLEDMultiple2 and 0xC0-0xCF the pin node's contiguous lamp writes: decoded by the
@@ -43,6 +43,9 @@ public:
 	std::string summary() const;
 	// Manual driver numbers 1..32, then custom outputs 51 and up. Lower
 	// flippers are also mirrored to 48/46 and their rule enable to 33.
+	// Pokemon LE board 10 uses DR6/7 as position controls, numbered 5/6
+	// separately from the slings. Publish those on custom outputs 65/66.
+	bool pokemon_servos = false;
 	void sample(uint64_t now_ns, uint8_t *sol, size_t nsol, uint8_t *lamps, size_t nlamps) const;
 
 private:
@@ -52,7 +55,8 @@ private:
 		int node = -1, bit = 0;
 		std::string name;
 		int fires = 0, stops = 0, rules = 0, cleared = 0, level = 0, duration = 0;
-		uint64_t until_ns = 0;
+		uint64_t until_ns = 0, hold_until_ns = 0;
+		int hold_drive = 0;
 		int drive = 0;
 		bool held = false;
 		int reflex_fires = 0, reflex_releases = 0; // the node's local rule's own fires (primary contact, EOS)
@@ -68,10 +72,18 @@ private:
 		uint16_t manual_id = 0;
 		int node = -1, bit = 0;
 		std::string name;
-		int level = 0, time = 0, updates = 0;
+		int level = 0, time = 0, updates = 0, initial = 0;
+		int at(uint64_t now) const
+		{
+			// Same 16 ms LED fade units as the Spike 2 pin nodes.
+			const uint64_t span = uint64_t(time) * 16000000;
+			const uint64_t elapsed = now >= last_ns ? now - last_ns : 0;
+			if (time <= 1 || elapsed >= span) return level;
+			return initial + int(int64_t(level - initial) * int64_t(elapsed) / int64_t(span));
+		}
 		uint64_t last_ns = 0;
 	};
-	std::map<int, coil> m_coils; // by manual id
+	std::map<int, coil> m_coils; // by board and driver, since manual IDs can overlap
 	std::map<int, lamp> m_lamps; // by manual id
 	std::map<uint32_t, uint64_t> m_counts; // output commands seen, by (cmd << 8 | slot)
 	size_t m_bad_led = 0; // lamp commands the grammar refused

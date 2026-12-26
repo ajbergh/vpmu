@@ -131,6 +131,7 @@ try {
 		if (w == S3_WIDTH && h == S3_HEIGHT) ++s.sequence;
 	};
 	s.board.start(board);
+	s.board.outputs().pokemon_servos = !std::strcmp(p->folder, "pokemon_le");
 	if (!s.board.graphics().drawing()) { log_line("ANGLE unavailable. Set SPIKE3_ANGLE."); return 0; }
 	s.board.configure(cfg);
 	if (size && !s.os.vfs().load(nv, size)) { log_line("Invalid Spike 3 NVRAM"); return 0; }

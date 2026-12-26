@@ -164,7 +164,7 @@ spike3_outputs::coil &spike3_outputs::coil_for(const spike3_inventory &inv, uint
 	// the board's DR index is the inventory's driver row for that board and position
 	for (const spike3_device_row &d : inv.drivers) {
 		if (d.node == slot && d.bit == index) {
-			coil &c = m_coils[d.manual_id];
+			coil &c = m_coils[(int(slot) << 8) | index];
 			if (!c.fires && !c.stops && !c.rules && !c.cleared) {
 				c.manual_id = d.manual_id;
 				c.node = d.node;
@@ -199,6 +199,7 @@ spike3_outputs::lamp &spike3_outputs::lamp_for(const spike3_inventory &inv, uint
 				l.bit = d.bit;
 				l.name = d.name;
 			}
+			l.initial = l.at(now_ns);
 			l.last_ns = now_ns;
 			return l;
 		}
@@ -216,20 +217,24 @@ void spike3_outputs::frame(const spike3_inventory &inv, uint8_t slot, const uint
 		if (payload_len < 1) return;
 		const uint8_t index = inner[1];
 		coil &c = coil_for(inv, slot, index, now_ns);
-		if (payload_len >= 9) { // long form: kick PWM LE16, hold level, hold PWM LE16, duration LE16
-			const int kick = int(inner[3]) | (int(inner[4]) << 8);
-			const int hold = inner[5];
-			const int hold_pwm = int(inner[6]) | (int(inner[7]) << 8);
-			const int duration = int(inner[8]) | (int(inner[9]) << 8);
-			c.level = kick ? kick : hold ? hold : hold_pwm;
-			c.duration = duration;
-		} else {
-			c.level = -1; // the short form carries no level: a default pulse
-			c.duration = 0;
-		}
+		int hold_ms = 0;
+		if (payload_len >= 9) {
+			const int kick_ms = int(inner[3]) | (int(inner[4]) << 8);
+			hold_ms = int(inner[6]) | (int(inner[7]) << 8);
+			// The 1 ms power-on continuity test must not eject a ball.
+			if (kick_ms + hold_ms <= 2) return;
+			c.duration = kick_ms;
+			c.level = inner[2];
+			c.hold_drive = inner[5];
+		} else if (payload_len == 1) {
+			c.duration = c.rule_pulse_ticks ? c.rule_pulse_ticks : 32;
+			c.level = c.rule_pulse_ticks ? c.rule_pulse_level : 255;
+			c.hold_drive = 0;
+		} else return;
 		c.fires++;
-		c.drive = c.level < 0 ? 255 : c.level;
-		c.until_ns = now_ns + uint64_t(c.duration ? c.duration : 32) * 1000000;
+		c.drive = c.level;
+		c.until_ns = now_ns + uint64_t(c.duration) * 1000000;
+		c.hold_until_ns = c.until_ns + uint64_t(hold_ms) * 1000000;
 		c.held = false;
 		if (on_pulse && c.level) on_pulse(c.name);
 		break;
@@ -239,6 +244,7 @@ void spike3_outputs::frame(const spike3_inventory &inv, uint8_t slot, const uint
 			coil &c = coil_for(inv, slot, inner[1], now_ns);
 			c.stops++;
 			c.drive = 0;
+			c.hold_until_ns = 0;
 			c.held = false;
 		}
 		break;
@@ -250,6 +256,7 @@ void spike3_outputs::frame(const spike3_inventory &inv, uint8_t slot, const uint
 			c.rule_primary = c.rule_secondary = -1;
 			c.held = false;
 			c.drive = 0;
+			c.hold_until_ns = 0;
 			break;
 		}
 		if (payload_len >= 9) {
@@ -302,6 +309,7 @@ void spike3_outputs::switch_changed(const spike3_inventory &inv, uint8_t slot, u
 		if (c.node != int(slot) || !c.rules || c.rule_primary < 0) continue;
 		if (c.rule_primary == int(bit) && closed == c.rule_primary_closed) {
 			c.reflex_fires++;
+			c.hold_until_ns = 0;
 			c.level = c.rule_pulse_level;
 			c.duration = c.rule_pulse_ticks;
 			c.drive = c.level;
@@ -381,8 +389,13 @@ void spike3_outputs::sample(uint64_t now_ns, uint8_t *sol, size_t nsol, uint8_t 
 	for (auto &item : m_coils) {
 		const coil &c = item.second;
 		if (!c.manual_id) continue;
+		if (pokemon_servos && c.node == 10 && (c.bit == 6 || c.bit == 7)) {
+			const size_t servo = 59 + c.bit;
+			if (servo < nsol) sol[servo] = uint8_t(c.drive);
+			continue;
+		}
 		const size_t id = c.manual_id <= 32 ? c.manual_id : c.manual_id + 18;
-		const int level = now_ns < c.until_ns ? c.drive : c.held ? c.rule_hold_level : 0;
+		const int level = now_ns < c.until_ns ? c.drive : now_ns < c.hold_until_ns ? c.hold_drive : c.held ? c.rule_hold_level : 0;
 		const uint8_t value = uint8_t(level > 255 ? 255 : level);
 		if (id < nsol) sol[id] = value;
 		const size_t flip = c.name == "Left Flipper" ? 48 : c.name == "Right Flipper" ? 46 : 0;
@@ -393,6 +406,6 @@ void spike3_outputs::sample(uint64_t now_ns, uint8_t *sol, size_t nsol, uint8_t 
 	}
 	if (lamps) for (auto &item : m_lamps) {
 		const lamp &l = item.second;
-		if (l.manual_id && l.manual_id < nlamps) lamps[l.manual_id] = uint8_t(l.level);
+		if (l.manual_id && l.manual_id < nlamps) lamps[l.manual_id] = uint8_t(l.at(now_ns));
 	}
 }
