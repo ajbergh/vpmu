@@ -242,7 +242,8 @@ Mirror the Spike 2 arrangement exactly (`src/wpc/spike2.c`, `spike2_pinmame.cpp`
    implementation in Python is Kiki's `spike_extract.py` (`luks2_unlock`), whose format notes are in
    `tools/spk-extract/docs/spike3/format.md`.
 5. **Set names.** PinMAME-style as Spike 2's (`<abbr>_<version>h` for LE, no suffix for Pro, `e` for Home
-   Edition); Transformers MTMTE LE 1.00.0 first.
+   Edition); Transformers MTMTE LE 1.00.0 first. The titles' abbreviations: `acdr` (AC/DC Remastered), `fallout`,
+   `pokemon`, `swars` (Star Wars 2025), `tfmt` (Transformers MTMTE) and `twdr` (Walking Dead Remastered).
 
 **Acceptance.** `vpmu_view <set>` (or the test harness) runs Transformers from its set: the LCD in a window,
 sound, keys for the buttons, NVRAM kept across a restart; the app builds the set from the card image and its

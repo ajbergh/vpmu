@@ -45,14 +45,16 @@ the flippers.
 
 ## Using extracted games
 
+A set is named as Spike 2's are: the title, the version's major and two-digit minor, `h` for a Limited or Premium Edition, no suffix for a Pro and `e` for a Home Edition (e.g. `pokemon_087h`, `fallout_080`, `acdr_087h`, `swars_097h`, `tfmt_100h`, `twdr_093h`). Add a game and `import_root.py` link the extracted filesystem under the set's name.
+
 1. Use your own complete extracted filesystem. For example, set `SPIKE3_IMAGES` to the directory
    containing `ac_dc_remastered-0.87.0/games/ac_dc_remastered/game`. Alternatively put the
-   filesystem under `roms/s3ac_0870/`. Keep all sibling files and directories.
+   filesystem under `roms/acdr_087h/`. Keep all sibling files and directories.
    Availability checks for the executable. Startup verifies the executable digest when known.
    An empty digest in the set list means the release is unverified.
 2. On Windows point `SPIKE3_ANGLE` at the directory containing libEGL and libGLESv2 and
    `SPIKE3_FFMPEG` at a compatible local FFmpeg runtime. No game or decoder is bundled.
-3. Use VPMU.Controller and the short set ID for cGameName. The plugin can discover a table's
+3. Use VPMU.Controller and the set ID for cGameName (e.g. `pokemon_087h`). The plugin can discover a table's
    `kiki/images` directory. A library host can call `PinmameSetSpike3Images` before running a set.
    The table must drive its physical switches, including trough and captive balls. Only the
    standalone harness simulates ball serve. Each set has its own VPMU NVRAM.
@@ -88,7 +90,7 @@ destinations. It does not validate the assets or convert raw cards.
 
 ### Pokémon LE 0.87.0 in VPX 10.9
 
-The local table conversion uses `s3pkle_0870`, `VPMU.Controller` and the embedded Spike cabinet
+The local table conversion uses `pokemon_087h`, `VPMU.Controller` and the embedded Spike cabinet
 script. Its existing 10 ms LampTimer advances vpmTimer, provides a time fence 25 ms ahead of
 GameTime and drains changed outputs. Use physical mode (SolMask index 2 set to 2).
 On Pokémon LE the driver exposes board 10 DR6 and DR7 on custom outputs 65 and 66. Send
@@ -108,7 +110,7 @@ Run in a fresh working directory with `SPIKE3_IMAGES` set, or with a test `roms/
 Pass absolute paths for the script and DLL. Use one process per set.
 
 ```powershell
-python "$repo/src/spike3/test_host.py" "$build/Release/vpmu64.dll" s3ac_0870
+python "$repo/src/spike3/test_host.py" "$build/Release/vpmu64.dll" acdr_087h
 ```
 
 This drives the public API for 48 seconds of audio callbacks. It requires nonblack frames,
@@ -119,11 +121,11 @@ Pass the images folder as an optional third argument to exercise the plugin's pe
 
 | Set | Library smoke test | Wall seconds at 45 s of audio callbacks |
 | --- | --- | ---: |
-| AC/DC Remastered 0.87.0 (`s3ac_0870`) | Passed | 53.20 |
-| Transformers LE 1.00.0 (`s3tf_1000`) | Passed | 53.49 |
-| Fallout Pro 0.80.0 (`s3fop_0800`) | Passed | 87.21 |
-| Pokémon LE 0.87.0 (`s3pkle_0870`) | Passed | 63.16 |
-| Walking Dead Remastered LE 0.93.0 (`s3wd_0930`) | Passed | 49.59 |
+| AC/DC Remastered 0.87.0 (`acdr_087h`) | Passed | 53.20 |
+| Transformers LE 1.00.0 (`tfmt_100h`) | Passed | 53.49 |
+| Fallout Pro 0.80.0 (`fallout_080`) | Passed | 87.21 |
+| Pokémon LE 0.87.0 (`pokemon_087h`) | Passed | 63.16 |
+| Walking Dead Remastered LE 0.93.0 (`twdr_093h`) | Passed | 49.59 |
 
 The AC/DC and Transformers inventory dumps matched the previous 516 and 402 CSV lines
 respectively, including their headers. The changed audio pacing reserves a complete write

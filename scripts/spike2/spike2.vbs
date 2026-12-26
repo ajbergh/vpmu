@@ -127,10 +127,29 @@ Dim swLLFlip, swLRFlip, swULFlip, swURFlip
 Const GameOnSolenoid = 33 ' on while the flippers are enabled: off between balls, at a tilt and after a game
 Dim Spike2StagedFlippers : Spike2StagedFlippers = False ' True: the upper flipper leaves on the staged keys only
 
+' The Spike 3 sets (wpc/spike3.c) carry Spike 2's names, but the Spike 3 cabinet's numbers: verified on
+' AC/DC Remastered and Transformers LE
+Private Sub spike2Spike3Cabinet(ByVal aGame)
+	Dim title : title = Split(LCase(aGame), "_")(0)
+	swCoin1 = 96 : swCoin2 = 97 : swCoin3 = 98 : swCoin4 = 99
+	swStartButton = 93 : swTournament = 94 : swLaunch = 90 : swTilt = 101 : swSlamTilt = 104
+	swLLFlip = 9 : swLRFlip = 10 : swCoinDoor = 1024
+	If title = "acdr" Or title = "fallout" Then swULFlip = 13
+	If title = "acdr" Or title = "tfmt" Then swURFlip = 14
+	swDip1 = 1001 : swEnter = 1009 : swUp = 1010 : swDown = 1011 : swCancel = 1012
+End Sub
+
 Private Sub spike2Cabinet(ByVal aGame)
 	Dim title : title = Split(LCase(aGame), "_")(0) ' not Left: a table's own object can take its name (The Munsters' playfield has one)
 	swULFlip = 0 : swURFlip = 0 : swTournament = 0 : swLaunch = 0
 	swDip1 = 101 : swEnter = 109 : swUp = 110 : swDown = 111 : swCancel = 112
+	' The Spike 3 titles: their own prefixes, and Star Wars, which is a Spike 2 and a Spike 3 machine
+	' (the Spike 3 Star Wars sets are the 2025 game's: swars_085h and swars_097h)
+	If title = "acdr" Or title = "fallout" Or title = "pokemon" Or title = "tfmt" Or title = "twdr" Or _
+		(title = "swars" And (LCase(aGame) = "swars_085h" Or LCase(aGame) = "swars_097h")) Then
+		spike2Spike3Cabinet aGame
+		Exit Sub
+	End If
 	Select Case title
 		Case "aero"                     ' Aerosmith: the LE has an upper left flipper, on the left button's second leaf
 			swCoin1 = 76 : swCoin2 = 77 : swCoin3 = 78 : swCoin4 = 79
@@ -141,14 +160,6 @@ Private Sub spike2Cabinet(ByVal aGame)
 			swCoin1 = 86 : swCoin2 = 87 : swCoin3 = 88 : swCoin4 = 89
 			swStartButton = 83 : swTournament = 84 : swLaunch = 80 : swTilt = 91 : swSlamTilt = 94
 			swLLFlip = 9 : swLRFlip = 10 : swCoinDoor = 124
-		Case "s3ac", "s3tf", "s3pkle", "s3pkp", "s3fole", "s3fop", "s3wd", "s3sw"
-			' Spike 3 cabinet defaults, verified on AC/DC Remastered and Transformers LE
-			swCoin1 = 96 : swCoin2 = 97 : swCoin3 = 98 : swCoin4 = 99
-			swStartButton = 93 : swTournament = 94 : swLaunch = 90 : swTilt = 101 : swSlamTilt = 104
-			swLLFlip = 9 : swLRFlip = 10 : swCoinDoor = 1024
-			If title = "s3ac" Or title = "s3fop" Or title = "s3fole" Then swULFlip = 13
-			If title = "s3ac" Or title = "s3tf" Then swURFlip = 14
-			swDip1 = 1001 : swEnter = 1009 : swUp = 1010 : swDown = 1011 : swCancel = 1012
 		Case "dnd"                      ' Dungeons & Dragons: an upper right flipper on the right button's second leaf, the Action Button on the lockdown bar
 			swCoin1 = 96 : swCoin2 = 97 : swCoin3 = 98 : swCoin4 = 99
 			swStartButton = 93 : swTournament = 94 : swLaunch = 90 : swTilt = 101 : swSlamTilt = 104
