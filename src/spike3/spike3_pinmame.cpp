@@ -134,9 +134,41 @@ try {
 	s.board.outputs().pokemon_servos = !std::strcmp(p->folder, "pokemon_le");
 	if (!s.board.graphics().drawing()) { log_line("ANGLE unavailable. Set SPIKE3_ANGLE."); return 0; }
 	s.board.configure(cfg);
-	if (size && !s.os.vfs().load(nv, size)) { log_line("Invalid Spike 3 NVRAM"); return 0; }
+	// The saved block: "S1ST" (as Spike 2's), a version, then two [length, u32][bytes] parts: the files
+	// the game wrote (spike3_vfs::save()) and its EEPROMs (spike3_machine::eeprom_nvram()). Sets made
+	// before this stored the written files alone ("S1NV") and still load that way
+	std::vector<uint8_t> eeproms;
+	const char *how = "nvram: a new machine";
+	if (size) {
+		bool whole = false;
+		if (size >= 5 && !std::memcmp(nv, "S1ST", 4) && nv[4] == 1) {
+			std::pair<const uint8_t *, size_t> parts[2] = { { nullptr, 0 }, { nullptr, 0 } };
+			size_t p = 5;
+			whole = true;
+			for (int i = 0; i < 2; i++) {
+				if (size - p < 4) { whole = false; break; }
+				const size_t n = size_t(nv[p]) | (size_t(nv[p + 1]) << 8) | (size_t(nv[p + 2]) << 16) | (size_t(nv[p + 3]) << 24);
+				p += 4;
+				if (size - p < n) { whole = false; break; }
+				parts[i] = { nv + p, n };
+				p += n;
+			}
+			if (whole && p == size) {
+				cfg.nvram.assign(parts[0].first, parts[0].first + parts[0].second);
+				eeproms.assign(parts[1].first, parts[1].first + parts[1].second);
+				how = "nvram: restored the written files and the EEPROMs";
+			}
+		} else {
+			cfg.nvram.assign(nv, nv + size);
+			whole = true;
+			how = "nvram: restored the written files (an older block; the EEPROMs start blank)";
+		}
+		if (!whole) { log_line("Invalid Spike 3 NVRAM"); return 0; }
+	}
+	if (!eeproms.empty()) s.board.set_eeprom_nvram(eeproms.data(), eeproms.size());
 	std::string error;
 	if (!s.os.start(cfg, error)) { log_line(error.c_str()); return 0; }
+	log_line(how);
 	s.inventory_due = s.os.now_ns() + 500000000;
 	active = std::move(owned);
 	return 1;
@@ -165,13 +197,27 @@ void s3_run(int us)
 	}
 }
 
+int s3_power_down(int max_ms)
+{
+	if (!active || active->stopped || max_ms <= 0) return 0;
+	// the guest runs at 1.5 GHz: slices of 1 ms of its time
+	return active->os.power_down(uint64_t(max_ms) * 1000000ull, 1500 * 1000) ? 1 : 0;
+}
+
 void s3_stop() { active.reset(); }
 
 unsigned s3_save(uint8_t *dst, unsigned capacity)
 {
 	if (!active || active->stopped) return 0;
 	auto &s = *active;
-	if (!dst) s.saved = s.os.vfs().save();
+	if (!dst) {
+		std::vector<uint8_t> block = { 'S', '1', 'S', 'T', 1 };
+		for (const std::vector<uint8_t> &part : { s.os.vfs().save(), s.board.eeprom_nvram() }) {
+			for (int i = 0; i < 4; i++) block.push_back(uint8_t(uint32_t(part.size()) >> (8 * i)));
+			block.insert(block.end(), part.begin(), part.end());
+		}
+		s.saved = std::move(block);
+	}
 	else if (capacity >= s.saved.size()) std::memcpy(dst, s.saved.data(), s.saved.size());
 	else return 0;
 	return unsigned(s.saved.size());

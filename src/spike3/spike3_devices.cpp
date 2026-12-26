@@ -264,6 +264,32 @@ int spike3_machine::apply_rest_states()
 	return n;
 }
 
+std::vector<uint8_t> spike3_machine::eeprom_nvram() const
+{
+	std::vector<uint8_t> out;
+	for (const auto &e : m_eeproms) {
+		const uint32_t size = uint32_t(e.data.size());
+		out.push_back(uint8_t(e.slave));
+		out.push_back(uint8_t(e.slave >> 8));
+		for (int i = 0; i < 4; i++) out.push_back(uint8_t(size >> (8 * i)));
+		out.insert(out.end(), e.data.begin(), e.data.end());
+	}
+	return out;
+}
+
+void spike3_machine::set_eeprom_nvram(const uint8_t *data, size_t size)
+{
+	for (size_t p = 0; size - p >= 6; ) {
+		const uint16_t slave = uint16_t(data[p] | (data[p + 1] << 8));
+		const size_t n = data[p + 2] | (data[p + 3] << 8) | (data[p + 4] << 16) | (size_t(data[p + 5]) << 24);
+		p += 6;
+		if (size - p < n) return;
+		if (eeprom *e = find_eeprom(slave))
+			if (n == e->data.size()) std::memcpy(e->data.data(), data + p, n);
+		p += n;
+	}
+}
+
 std::string spike3_machine::summary() const
 {
 	std::string s = m_outputs.summary() + "\nnetbridge commands:";

@@ -65,6 +65,20 @@ For a standalone smoke test substitute the extracted root, game folder and ANGLE
 spike3boot --root $root --game /games/pokemon_le/game --gl $env:SPIKE3_ANGLE --seconds 40 --devices --serve --press '0:10@19:250,0:8@20:250,1:16@22:800,1:16@23:800,1:16@24:800,1:16@25:800,1:11@28:800'
 ```
 
+### NVRAM and the game's settings
+
+Each set's VPMU NVRAM (`<set>.nv` in PinMAME's `nvram` folder) keeps everything the machine retains
+across power cycles: the files the game writes under `/data/nv/<game>/` (its NVRAM stores, in
+generations) and the I2C EEPROMs at 0x50 and 0x57, which hold the machine's settings. The block has the
+same layout as Spike 2's: `S1ST`, a version, then the written files and the EEPROMs.
+
+On exit the machine is switched off like the hardware: `s3_power_down()` delivers the guest's `SIGPWR`
+(30), which runs the game's PowerLoss handler; that thread commits the settings, audits and high scores
+the game keeps in memory to its NVRAM stores and syncs them, and only then is the block saved (and
+reloaded on the next start, before the program runs). So changes made in Guided Setup or the operator
+menu — Free Play, pricing, volume, audits, high scores — survive a restart in `vpmu_view`, the VPMU app
+and VPX. A save from before this (the written files alone, `S1NV`) still loads; its EEPROMs start blank.
+
 ### Importing a local extraction
 
 Run `python scripts/spike3/import_root.py ROOT` from the repository to identify a root by

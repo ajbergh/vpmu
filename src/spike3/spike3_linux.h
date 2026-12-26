@@ -74,6 +74,9 @@ public:
 		std::map<std::string, std::string> links; // guest path -> what readlink() gives
 		std::vector<std::string> directories;     // empty ones the program writes into (/tmp, /run, ...)
 		std::string executable;  // guest path of the program
+		// The written files the machine had (spike3_vfs::save()): the game's NVRAM files, restored over
+		// the read-only base as the program starts (the VFS is rebuilt in start())
+		std::vector<uint8_t> nvram;
 		std::string exe_link;    // what /proc/self/exe reads, when it is not that
 		std::string directory;   // its working directory
 		std::vector<std::string> arguments; // after argv[0]
@@ -94,6 +97,11 @@ public:
 
 	bool start(const config &cfg, std::string &error);
 	status run(int64_t cycles);
+	// The mains fails: SIGPWR (30) runs the game's PowerLoss handler, which commits what it keeps in
+	// memory (settings, audits, high scores) to its NVRAM files under /data/nv and syncs them. Runs up
+	// to max_ns of emulated time, stopping once a sync()/syncfs() has followed those writes and no
+	// more have come for a while; true when the commit happened
+	bool power_down(uint64_t max_ns, int slice_cycles);
 	status state() const { return m_status; }
 	const std::string &stop_reason() const { return m_stop_reason; }
 	uint64_t cycles() const { return m_cycles; }
@@ -164,6 +172,9 @@ private:
 	uint64_t m_cycles = 0, m_idle_cycles = 0;
 	uint64_t m_wall_base_ns = 0;
 	uint64_t m_syscalls = 0;
+	uint32_t m_syncs = 0;         // sync and syncfs calls
+	uint64_t m_nv_written_ns = 0; // the last write, rename, removal or truncation under /data (the game's NVRAM)
+	void nv_activity(const std::string &guest) { if (guest.rfind("/data/", 0) == 0) m_nv_written_ns = now_ns(); }
 	uint64_t m_text_lo = 0, m_text_hi = 0;
 	uint64_t m_image_end = 0; // the program's segments' end (all of them, data too)
 	uint64_t m_program_bias = 0; // where the program was loaded

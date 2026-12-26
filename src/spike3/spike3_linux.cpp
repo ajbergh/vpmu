@@ -414,6 +414,10 @@ bool spike3_linux::start(const config &cfg, std::string &error)
 	m_generated.clear();
 	m_generated.reserve(64); // add_generated() hands out pointers into these
 	m_vfs.set_root(m_cfg.root);
+	if (!m_cfg.nvram.empty() && !m_vfs.load(m_cfg.nvram.data(), m_cfg.nvram.size())) {
+		error = "the saved NVRAM block is not a Spike 3 filesystem";
+		return false;
+	}
 	m_resolve.clear();
 	for (const auto &f : m_cfg.files) {
 		m_vfs.add_file(f.path, f.data, f.size);
@@ -538,6 +542,42 @@ spike3_linux::status spike3_linux::run(int64_t cycles)
 		if (t->st != thread::state::done) m_cpu.save_context(t->ctx);
 	}
 	return m_status;
+}
+
+// The game commits from its PowerLoss thread when SIGPWR arrives: that thread frames the NVRAM stores
+// (NIF2/NDAT/NARR/NMEM) and wakes its nvram writer, which writes the new generation files under
+// /data/nv/<game>/ and calls sync(). Process-directed, as kill() would deliver it: to a thread that
+// does not block it. Done once a sync has followed a write and nothing more has been written for a while
+bool spike3_linux::power_down(uint64_t max_ns, int slice_cycles)
+{
+	if (m_status != status::running || slice_cycles <= 0) return false;
+	constexpr uint32_t SIGPWR_ = 30; // the guest's (aarch64 Linux) SIGPWR
+	constexpr uint64_t SETTLE_NS = 300000000;
+	if (m_sigactions[SIGPWR_].handler <= 1) return false;
+	const uint64_t bit = 1ull << (SIGPWR_ - 1);
+	thread *target = nullptr;
+	for (auto &t : m_threads)
+		if (t->st != thread::state::done && !(t->sigmask & bit)) { target = t.get(); break; }
+	if (!target)
+		for (auto &t : m_threads)
+			if (t->st != thread::state::done) { target = t.get(); break; }
+	if (!target) return false;
+	std::vector<uint8_t> info(128, 0);
+	const uint32_t sig = SIGPWR_, code = 0, pid = 100; // SI_USER
+	std::memcpy(&info[0], &sig, 4);
+	std::memcpy(&info[8], &code, 4);
+	std::memcpy(&info[16], &pid, 4);
+	send_signal(*target, SIGPWR_, info);
+	const uint64_t start = now_ns();
+	const uint32_t syncs = m_syncs;
+	m_nv_written_ns = start;
+	while (m_status == status::running && now_ns() - start < max_ns &&
+		!(m_syncs != syncs && now_ns() - m_nv_written_ns >= SETTLE_NS))
+		run(slice_cycles);
+	const bool synced = m_syncs != syncs;
+	log("nvram: power down - " + std::string(synced ? "the game committed its NVRAM after " : "no NVRAM commit within ") +
+		std::to_string(((synced ? m_nv_written_ns : now_ns()) - start) / 1000000) + " ms");
+	return synced;
 }
 
 spike3_linux::thread *spike3_linux::pick_next()
@@ -1288,6 +1328,7 @@ int64_t spike3_linux::syscall(uint32_t nr, const uint64_t a[6], bool &handled, s
 		if (f->type != file::kind::written) return f->type == file::kind::directory ? -E_ISDIR : -E_INVAL;
 		if (a[1] > (256u << 20)) return -E_INVAL;
 		f->written->resize(size_t(a[1]));
+		nv_activity(f->guest);
 		return 0;
 	}
 	case 48: { // faccessat(dirfd, path, mode, flags)
@@ -1348,7 +1389,9 @@ int64_t spike3_linux::syscall(uint32_t nr, const uint64_t a[6], bool &handled, s
 		const std::string f = at_path(int64_t(a[0]), from), t = at_path(int64_t(a[2]), to);
 		if (m_vfs.lookup(f) == spike3_vfs::type::none) return -E_NOENT;
 		if (m_cfg.trace) note = "rename " + f + " -> " + t;
-		return m_vfs.rename(f, t) ? 0 : -E_INVAL;
+		if (!m_vfs.rename(f, t)) return -E_INVAL;
+		nv_activity(t);
+		return 0;
 	}
 	case 35: { // unlinkat(dirfd, path, flags): AT_REMOVEDIR 0x200
 		std::string path;
@@ -1358,9 +1401,11 @@ int64_t spike3_linux::syscall(uint32_t nr, const uint64_t a[6], bool &handled, s
 		if (t == spike3_vfs::type::none) return -E_NOENT;
 		const bool dir = (a[2] & 0x200) != 0;
 		if ((t == spike3_vfs::type::directory) != dir) return dir ? -E_NOTDIR : -E_ISDIR;
+		nv_activity(g);
 		return m_vfs.remove(g) ? 0 : -E_NOTEMPTY;
 	}
-	case 81: case 82: case 83: case 267: return 0; // sync, fsync, fdatasync, syncfs
+	case 81: case 267: m_syncs++; return 0; // sync, syncfs
+	case 82: case 83: return 0;             // fsync, fdatasync
 	case 223: return get_fd(int32_t(a[0])) ? 0 : -E_BADF; // fadvise64: a hint
 	case 32: case 52: case 53: case 54: case 55: case 88: return 0; // flock, fchmod, fchmodat, fchownat, fchown, utimensat
 	case 23: { auto f = get_fd(int32_t(a[0])); if (!f) return -E_BADF; return alloc_fd(f); } // dup
@@ -1525,6 +1570,7 @@ int64_t spike3_linux::sys_openat(int64_t dirfd, uint64_t path_arg, uint64_t flag
 			f->written = m_vfs.open_write(g, (flags & O_TRUNC_) != 0);
 			if (!f->written) { note = "open for writing " + g + ": no such directory"; return -E_NOENT; }
 			f->type = file::kind::written;
+			nv_activity(g);
 			note = "open for writing " + g;
 		} else {
 			spike3_vfs::source src;
@@ -1650,6 +1696,7 @@ int64_t spike3_linux::sys_write(int fd, uint64_t buf, uint64_t len, std::string 
 		if (f->position + len > bytes.size()) bytes.resize(size_t(f->position + len));
 		if (len) std::memcpy(bytes.data() + f->position, p, size_t(len));
 		f->position += len;
+		nv_activity(f->guest);
 		if (f->guest.rfind("/sys/", 0) == 0) note = "write " + f->guest + " " + excerpt(p, len);
 		return int64_t(len);
 	}
