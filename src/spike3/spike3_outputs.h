@@ -41,6 +41,9 @@ public:
 	void switch_changed(const spike3_inventory &inv, uint8_t slot, uint8_t bit, bool closed, uint64_t now_ns);
 	// "coils: Trough (8-DR-1) fired 5; rules armed: Left Flipper (8-DR-5); ..." (empty before any)
 	std::string summary() const;
+	// Manual driver numbers 1..32, then custom outputs 51 and up. Lower
+	// flippers are also mirrored to 48/46 and their rule enable to 33.
+	void sample(uint64_t now_ns, uint8_t *sol, size_t nsol, uint8_t *lamps, size_t nlamps) const;
 
 private:
 	struct coil
@@ -49,6 +52,9 @@ private:
 		int node = -1, bit = 0;
 		std::string name;
 		int fires = 0, stops = 0, rules = 0, cleared = 0, level = 0, duration = 0;
+		uint64_t until_ns = 0;
+		int drive = 0;
+		bool held = false;
 		int reflex_fires = 0, reflex_releases = 0; // the node's local rule's own fires (primary contact, EOS)
 		// the last CoilConfig's fields (Kiki's nodebus_output.c configure_reflex_driver: the 47/48-byte
 		// form): the local reflex switch, its polarity, the pulse level and length (ticks of a 1 kHz

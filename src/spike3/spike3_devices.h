@@ -87,7 +87,7 @@ public:
 	// A switch of a board, by its node slot and the input's number in the board's poll (input p: byte p/8, bit p%8,
 	// 1 = open, so closed is the bit clear): the 0x11 switch poll and, for the CPU board's own inputs (slot 0, the
 	// SPI channel 0), the cabinet's buttons
-	void set_switch(uint8_t slot, uint8_t input, bool closed);
+	void set_switch(uint8_t slot, uint8_t input, bool closed, uint64_t now_ns = 0);
 	std::string summary() const;
 	// The game's own device tables (switches, drivers, lamps), found by structure in its image, which
 	// ends at `image_end` (spike3_linux::program_end()): their manual callouts, boards and pins

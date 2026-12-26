@@ -44,6 +44,7 @@ public:
 
 	// The sound the card has played since the last call: stereo S16, 44.1 kHz, the amplifier's gain applied
 	std::vector<int16_t> take();
+	void mix(int16_t **channels, int frames);
 	uint32_t rate() const;
 	uint64_t frames_written() const;
 

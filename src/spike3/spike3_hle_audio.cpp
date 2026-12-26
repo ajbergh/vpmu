@@ -106,6 +106,19 @@ std::vector<int16_t> spike3_audio::take()
 	return out;
 }
 
+// Leave excess PCM queued when a guest period spans multiple mixer reads.
+void spike3_audio::mix(int16_t **channels, int frames)
+{
+	for (auto &item : m_impl->pcms) {
+		auto &fifo = item.second.fifo;
+		for (int i = 0; i < frames && fifo.size() >= 2; ++i)
+			for (int c = 0; c < 2; ++c) {
+				channels[c][i] = clamp16(double(channels[c][i]) + fifo.front());
+				fifo.pop_front();
+			}
+	}
+}
+
 uint64_t spike3_audio::frames_written() const
 {
 	uint64_t n = 0;
@@ -133,7 +146,7 @@ void spike3_audio::start(std::function<void (const std::string &)> log)
 			c.ret(0);
 		} },
 		{ "snd_pcm_close", [&s](call &c) { s.pcms.erase(c.x(0)); s.last = nullptr; c.ret(0); } },
-		{ "snd_pcm_prepare", [&s](call &c) { auto it = s.pcms.find(c.x(0)); if (it != s.pcms.end()) it->second.played_until_ns = 0; c.ret(0); } },
+		{ "snd_pcm_prepare", [&s](call &c) { auto it = s.pcms.find(c.x(0)); if (it != s.pcms.end()) { it->second.played_until_ns = 0; it->second.fifo.clear(); } c.ret(0); } },
 		{ "snd_pcm_drain", [](call &c) { c.ret(0); } },
 		{ "snd_pcm_nonblock", [](call &c) { c.ret(0); } },
 		{ "snd_pcm_hw_params_sizeof", [](call &c) { c.ret(1024); } },
@@ -192,7 +205,10 @@ void spike3_audio::start(std::function<void (const std::string &)> log)
 			if (it == s.pcms.end()) { c.ret(int64_t(-22)); return; }
 			pcm_state &p = it->second;
 			const uint64_t frames = c.x(2);
-			const uint64_t now = c.now_ns(), buffer_ns = s.frames_ns(p, p.buffer);
+			// Reserve room for this write too. Accepting a full extra period
+			// when the queue is already full adds 40 ms of input-to-sound delay.
+			const uint64_t now = c.now_ns();
+			const uint64_t buffer_ns = s.frames_ns(p, p.buffer > frames ? p.buffer - frames : 0);
 			if (p.played_until_ns > now + buffer_ns) { c.wait_until(p.played_until_ns - buffer_ns, true); return; }
 			p.played_until_ns = std::max(p.played_until_ns, now) + s.frames_ns(p, frames);
 			p.frames_written += frames;
