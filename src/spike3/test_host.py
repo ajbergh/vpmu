@@ -14,8 +14,8 @@ class Config(c.Structure):
 
 
 def main(dll, game, images=None):
-    rest = {'s3ac_0870': [23, 24, 79], 's3tf_1000': [24], 's3fop_0800': [14],
-            's3pkle_0870': [71, 72], 's3wd_0930': []}[game]
+    rest = {'acdr_087h': [23, 24, 79], 'tfmt_100h': [24], 'fallout_080': [14],
+            'pokemon_087h': [71, 72], 'twdr_093h': []}[game]
     rest += [15, 16, 17, 18, 19, 20, 11, 12]
     lib = c.CDLL(dll)
     nv = Path('nvram', game + '.nv')
