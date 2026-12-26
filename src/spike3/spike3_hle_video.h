@@ -48,9 +48,11 @@ public:
 	// The AVFrame's reference is gone: the picture can be freed once no image holds it
 	void release(uint32_t fd);
 	size_t size() const { return m_frames.size(); }
-	void clear() { m_frames.clear(); m_next_fd = FD_BASE; }
+	std::vector<uint8_t> recycle();
+	void clear() { m_retired.clear(); m_frames.clear(); m_next_fd = FD_BASE; }
 private:
 	std::map<uint32_t, std::shared_ptr<frame>> m_frames;
+	std::vector<std::shared_ptr<frame>> m_retired;
 	uint32_t m_next_fd = FD_BASE;
 };
 
@@ -94,12 +96,14 @@ public:
 	void send(const uint8_t *data, size_t size, int64_t pts);
 	// The pictures the decoder has ready, in display order, RGBA
 	void receive(std::vector<picture> &out);
+	void set_pool(spike3_video_frames *pool) { m_pool = pool; }
 	// The end of the stream: the pictures it still holds come out
 	void flush();
 	// A seek: forget everything sent; the next sample must be a key frame
 	void reset();
 
 private:
+	spike3_video_frames *m_pool = nullptr;
 	void *m_ctx = nullptr, *m_pkt = nullptr, *m_frame = nullptr;
 	bool m_open = false, m_draining = false, m_flushed = false;
 	std::vector<picture> m_pending;

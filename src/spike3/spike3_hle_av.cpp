@@ -261,6 +261,7 @@ void spike3_video_libs::start(std::function<void (const std::string &)> log,
 			}
 			const uint32_t w = uint32_t(s.get<int32_t>(c, ctx, CTX_WIDTH)), h = uint32_t(s.get<int32_t>(c, ctx, CTX_HEIGHT));
 			if (!d.opened) { s.note("video: " + spike3_video_decoder::available()); d.opened = true; }
+			d.dec->set_pool(s.frames);
 			d.dec->open(codec_id, w, h, extra.empty() ? nullptr : extra.data(), extra.size());
 			d.draining = false;
 			s.put<uint64_t>(c, ctx, CTX_CODEC, codec);
