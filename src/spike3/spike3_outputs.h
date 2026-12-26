@@ -31,6 +31,8 @@
 class spike3_outputs
 {
 public:
+	// Direct CoilTrigger pulses only, excluding zero-level writes and local reflexes.
+	std::function<void (const std::string &)> on_pulse;
 	void start(std::function<void (const std::string &)> log);
 	// One inner frame addressed to a board: inner[0] the command, inner[len-1] its checksum
 	void frame(const spike3_inventory &inv, uint8_t slot, const uint8_t *inner, size_t len, uint64_t now_ns);

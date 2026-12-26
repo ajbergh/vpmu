@@ -228,6 +228,7 @@ void spike3_outputs::frame(const spike3_inventory &inv, uint8_t slot, const uint
 			c.duration = 0;
 		}
 		c.fires++;
+		if (on_pulse && c.level) on_pulse(c.name);
 		break;
 	}
 	case 0x4d: // CoilStop: the driver's release

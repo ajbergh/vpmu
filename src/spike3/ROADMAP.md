@@ -48,7 +48,8 @@ refused; the 16 GI channels at 204 and Coin Enable at 255 on), and the 0x41 coil
 (switch + polarity, pulse level/ticks, hold level, EOS: the started game's flipper rule is the button switch
 8-SW-25 closed, pulse 255 for 40 ms, hold 30, EOS 8-SW-16), and the rule's local reflex fires on its
 switch's edge (pressing the left/right flipper buttons fires the flipper coils at the rule's level and
-length). The ball serve is not modelled yet (the trough fires repeatedly).
+length). Standalone `--serve` now feeds the trough and shooter lane switches back on coil pulses
+(AC/DC, 40 s, 2 Trough commands including boot vs 17 with static rest states). VPX will supply ball physics.
 
 **Phase 3 started 2026-12-25 (AC/DC Remastered 0.87.0, a Kiki version)**: the title's boards now come from
 `spike3_titles.h` (the Kiki profiles' nodebus slots, checked against the `.hex` files); with AC/DC's own six

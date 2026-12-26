@@ -314,8 +314,15 @@ Kiki has this exact version (`AC_DC_REMASTERED/0.87.0`), so its profile gives th
   Flipper (8-DR-5, 8-DR-0) rules armed, Left and Right Slingshot rules armed; the LCD frames from the game
   clock's 38 s show the in-game display: "BALL 1", the "BACK IN BLACK" mode start over the insert/radio
   playfield, "PLAYER 1 00", CREDITS 0. **The trough kept firing** because the ball never leaves trough switch
-  8-SW-37 in the model (no switch feedback from coil fires yet): the ball serve is the next thing to model
-  with PinMAME.
+  8-SW-37 with static rest states.
+- **Standalone serve** (`--serve` implies `--rest`). The scripted Start contact arms feedback so the boot
+  driver test leaves the trough full. A Trough pulse opens Trough 1, pulses Trough Jam if present, shifts
+  the remaining balls forward and closes Shooter Lane. Auto Plunger clears the lane. Times are estimates.
+  No drain or manual plunge is simulated. Leave these switches out of the press script.
+  Reproduce on AC/DC 0.87.0 with ANGLE, `--seconds 40 --serve --diag` and
+  `--press 0:10@19:250,0:8@20:250,1:16@22:800,1:16@23:800,1:16@24:800,1:16@25:800,1:11@28:800`.
+  Measured 2026-12-25 without patches, Trough fired twice (boot and serve) vs 17 with just `--rest`.
+  Shooter Lane closed at 28.86 s. At 38 s the game read sw29 open, sw34 closed, sw35 open and sw36 closed.
 - **The factory-config patches** (`spike3_patches.*`, `spike3boot --patch`): Kiki's Spike 3 runtime applies
   its profile's patch table before the guest runs, in the default "emulated valid" mode: the factory-config
   query's call sites return valid (`MOV W0,#1`; the real config is the board's SPI chip / factory key file,

@@ -101,6 +101,7 @@ public:
 	// Closes the switches that rest closed on the machine: the trough's ball positions (not "Trough
 	// Jam") and the flippers' end-of-stroke switches ("... EOS"); returns how many
 	int apply_rest_states();
+	spike3_outputs &outputs() { return m_outputs; }
 
 	// The netbridge image's CRC-32 as the bridge reports it: its .text, .rodata and .binary_info
 	// sections chained (0 when the image is not an ELF with them)

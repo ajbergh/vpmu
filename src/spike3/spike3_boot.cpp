@@ -5,7 +5,7 @@
 //     spike3boot --root <extracted root, with the title's folder under games/> [--game /games/<name>/game]
 //                [--seconds <s>] [--trace] [--trace-hle] [--hostname <name>]
 //                [--gl <ANGLE directory> [--frames <directory>] [--frame-ms <ms>]] [--wav <file>]
-//                [--press <slot>:<input>[@<seconds>[:<hold_ms>]],...]
+//                [--rest] [--serve] [--press <slot>:<input>[@<seconds>[:<hold_ms>]],...]
 //
 // Runs the game program for the given emulated time and reports where its threads stand and what it
 // asked of the machine's devices. With --gl the LCD is drawn (ANGLE's libEGL and libGLESv2 from that
@@ -271,11 +271,71 @@ private:
 
 } // namespace
 
+// Standalone cabinet only. The ball at position 1 leaves first, then the remaining
+// balls roll forward one position. Transit times are estimates in 10 ms slices.
+struct ball_serve
+{
+	std::vector<uint16_t> trough;
+	uint16_t lane = 0, jam = 0;
+	int travel = 0, start_node = -1, start_bit = -1;
+	bool occupied = false, armed = false;
+
+	void setup(spike3_machine &machine)
+	{
+		std::map<std::string, uint16_t> pins;
+		for (const auto &s : machine.inventory().switches) {
+			pins[s.name] = s.manual_id;
+			if (s.name == "Start Button" || s.name == "Start") {
+				start_node = s.node;
+				start_bit = s.bit;
+			}
+		}
+		lane = pins["Shooter Lane"];
+		jam = pins["Trough Jam"];
+		while (uint16_t id = pins["Trough " + std::to_string(trough.size() + 1)])
+			trough.push_back(id);
+		if (!lane || trough.empty() || start_node < 0) {
+			std::fprintf(stderr, "[spike3] serve unavailable: missing start, trough or shooter lane\n");
+			return;
+		}
+		machine.outputs().on_pulse = [this](const std::string &name) {
+			if (!armed) return; // AC/DC's boot test pulses the trough at about 12.6 s
+			if (name == "Trough" && !travel && !occupied && !trough.empty()) travel = 1;
+			if (name == "Auto Plunger" && occupied && !travel) travel = 31;
+		};
+	}
+
+	void step(spike3_machine &machine, double now)
+	{
+		if (!travel) return;
+		switch (travel++) {
+		case 4:
+			machine.set_switch_number(trough.front(), false);
+			if (jam) machine.set_switch_number(jam, true);
+			break;
+		case 12:
+			if (jam) machine.set_switch_number(jam, false);
+			machine.set_switch_number(trough.back(), false);
+			trough.pop_back();
+			if (!trough.empty()) machine.set_switch_number(trough.front(), true);
+			break;
+		case 26:
+		case 40:
+			occupied = !occupied;
+			machine.set_switch_number(lane, occupied);
+			travel = 0;
+			std::fprintf(stderr, "[spike3] serve: shooter lane %s at %.3f s, %zu in trough\n",
+				occupied ? "closed" : "open", now, trough.size());
+			break;
+		}
+	}
+};
+
 int main(int argc, char **argv)
 {
 	std::string root, game, hostname = "000000", gl_dir, frames, wav, press_text;
 	double seconds = 10, frame_ms = 1000;
-	bool trace = false, trace_hle = false, devices = false, rest = false, diag = false, patch = false, window = false;
+	bool serve = false, trace = false, trace_hle = false, devices = false, rest = false, diag = false, patch = false, window = false;
 	for (int i = 1; i < argc; i++) {
 		const std::string a = argv[i];
 		auto next = [&]() -> std::string { return i + 1 < argc ? argv[++i] : std::string(); };
@@ -292,6 +352,7 @@ int main(int argc, char **argv)
 		else if (a == "--trace-hle") trace_hle = true;
 		else if (a == "--devices") devices = true;
 		else if (a == "--rest") rest = true;
+		else if (a == "--serve") serve = rest = true;
 		else if (a == "--diag") diag = true;
 		else if (a == "--patch") patch = true;
 		else if (a == "--window") window = true;
@@ -406,6 +467,7 @@ int main(int argc, char **argv)
 	std::vector<int16_t> sound;
 	std::vector<press> presses = parse_presses(press_text);
 	bool rest_done = !rest;
+	ball_serve balls;
 	double next_diag = diag ? 6.0 : 1e30;
 	auto diag_state = [&](double now_s) {
 		// AC/DC Remastered 0.87.0's own start-readiness anchors (Kiki's STARTUP_READINESS.md):
@@ -452,7 +514,7 @@ int main(int argc, char **argv)
 		mem.get(b + 0x460d668ull + 0xb0, idle1);
 		char sws[160] = "";
 		if (swap && swap - b < 0x10000000ull) {
-			unsigned ids[] = { 81, 83, 29, 25 };
+			unsigned ids[] = { 81, 83, 29, 25, 34, 35, 36 };
 			for (unsigned id : ids) {
 				uint8_t st = 0xff;
 				uint16_t edges = 0xffff;
@@ -475,8 +537,13 @@ int main(int argc, char **argv)
 		// rest states come from them as soon as they read, well before the game's first switch poll
 		if (!rest_done && now_s >= 0.5) {
 			machine.load_inventory(os.program_end());
-			if (machine.inventory().found) { machine.apply_rest_states(); rest_done = true; }
+			if (machine.inventory().found) {
+				machine.apply_rest_states();
+				if (serve) balls.setup(machine);
+				rest_done = true;
+			}
 		}
+		if (serve) balls.step(machine, now_s);
 		if (now_s >= next_diag) { diag_state(now_s); next_diag = now_s + 2.0; }
 #if defined(_WIN32)
 		if (window) {
@@ -486,6 +553,7 @@ int main(int argc, char **argv)
 #endif
 		for (press &p : presses) {
 			if (!p.down && now_s >= p.at) {
+				if (serve && p.slot == balls.start_node && p.input == balls.start_bit) balls.armed = true;
 				machine.set_switch(uint8_t(p.slot), uint8_t(p.input), true);
 				p.down = true;
 				std::fprintf(stderr, "[spike3] press: slot %d input %d closed at %.3f s\n", p.slot, p.input, now_s);
