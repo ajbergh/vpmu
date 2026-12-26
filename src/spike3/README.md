@@ -59,14 +59,18 @@ owner's OTP key (never stored in this repository).
 
 `spike3boot --root <card> --game /games/transformers_mtmte_le/game --gl <ANGLE dir> --frames <dir> --frame-ms N`
 
-With **`--window`** instead of `--frames` the same run shows the LCD live in a 960x540 Win32 window (every
-frame read back as a 32-bit DIB and stretched into it; closing the window stops the run). e.g. the AC/DC demo:
+With **`--window`** instead of `--frames`, ANGLE blits the shared LCD texture straight to a 960x540
+EGL window surface. CPU readback and the Win32 DIB remain available if direct presentation fails.
+Closing the window stops the run. e.g. the AC/DC demo:
 `spike3boot --root acdc --game /games/ac_dc_remastered/game --gl <ANGLE dir> --rest --patch --window
 --seconds 75 --press 0:10@19:250,0:8@20:250,1:16@22:800,1:16@23:800,1:16@24:800,1:16@25:800,1:11@28:800,...`.
 
-With **`--window`** the same run also **plays the sound** (stereo 16-bit 44.1 kHz through waveOut, six 100 ms
-buffers) and the window mode paces the emulation to the wall clock (a slice sleeps when the emulation is
-ahead; it never sleeps when behind, it catches up).
+Window mode plays stereo 16-bit 44.1 kHz PCM through waveOut in 10 ms blocks, priming with 80 ms.
+The device and pending queue each hold at most 100 ms. The harness waits until each slice's deadline
+and resets the deadline after falling more than 50 ms behind. Every two wall seconds, `[live]` reports
+successful presentations per wall second, submitted audio still outstanding (whole blocks), cumulative
+queue-empty transitions and discarded stereo frames. Queue depth excludes driver latency. The final
+guest flip count alone cannot establish real-time performance.
 
 **The SPI port's transfers take their wire time** (measured 2026-12-25): the CPU board's SPI service thread
 polls `/dev/spidev4.0` in a tight loop with an `SPI_IOC_MESSAGE` ioctl each turn (requests

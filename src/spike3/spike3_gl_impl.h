@@ -52,6 +52,7 @@ struct spike3_gl::impl
 	std::function<void (const std::string &)> log_fn;
 	host_api api;
 	bool host = false;              // ANGLE is loaded and drawing
+	void *window_surface = nullptr;
 	void *display = nullptr, *config = nullptr, *pbuffer = nullptr;
 	bool read_bgra = false;         // the host reads pixels back as b,g,r,a (GL_EXT_read_format_bgra)
 	bool etc1 = false;              // the host takes ETC1 as it is

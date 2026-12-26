@@ -61,6 +61,7 @@ constexpr GLbitfield GL_MAP_READ_BIT = 0x0001;
 	X(void, glAttachShader, (GLuint, GLuint)) \
 	X(void, glBindAttribLocation, (GLuint, GLuint, const char *)) \
 	X(void, glBindBuffer, (GLenum, GLuint)) \
+	X(void, glBlitFramebuffer, (GLint, GLint, GLint, GLint, GLint, GLint, GLint, GLint, GLenum, GLenum)) \
 	X(void, glBindFramebuffer, (GLenum, GLuint)) \
 	X(void, glBindTexture, (GLenum, GLuint)) \
 	X(void, glBindVertexArray, (GLuint)) \
@@ -149,6 +150,10 @@ constexpr GLbitfield GL_MAP_READ_BIT = 0x0001;
 	X(EGLContext, eglCreateContext, (EGLDisplay, EGLConfig, EGLContext, const EGLint *)) \
 	X(EGLBoolean, eglDestroyContext, (EGLDisplay, EGLContext)) \
 	X(EGLBoolean, eglMakeCurrent, (EGLDisplay, EGLSurface, EGLSurface, EGLContext)) \
+	X(EGLSurface, eglCreateWindowSurface, (EGLDisplay, EGLConfig, void *, const EGLint *)) \
+	X(EGLBoolean, eglDestroySurface, (EGLDisplay, EGLSurface)) \
+	X(EGLBoolean, eglSwapInterval, (EGLDisplay, EGLint)) \
+	X(EGLBoolean, eglSwapBuffers, (EGLDisplay, EGLSurface)) \
 	X(EGLint, eglGetError, ()) \
 	X(void *, eglGetProcAddress, (const char *))
 
