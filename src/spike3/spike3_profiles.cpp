@@ -9,6 +9,8 @@
 //    a 0x40 long fire has no auto-expiry and stays energized until the game's 0x4D CoilStop.
 //  - topper_lamp_slot: the Magikarp topper's LED bank is slot 12 on Pokemon LE 0.83.0+ and
 //    Pokemon Pro 0.85.0 (the topper package itself is an optional nodebus slot, off by default).
+//  - secondary_display: Fallout LE 0.80.0 and Fallout Pro 0.80.0/0.81.0 declare a second physical
+//    display, the 800x480 "Playfield LCD" on the synthetic KMS card's second CRTC (fb_index 1).
 
 #include "spike3_profiles.h"
 
@@ -45,12 +47,20 @@ const facts &for_set(const std::string &folder, const std::string &version)
 		{},
 		12,
 	};
+	static const facts fallout = {
+		{},
+		{},
+		0,
+		800,
+		480,
+	};
 	if (folder == "pokemon_le")
 	{
 		if (!version.empty() && !version_at_least(version, 0, 83)) return pokemon_le_early;
 		return pokemon_le;
 	}
 	if (folder == "pokemon_pro") return pokemon_pro;
+	if (folder == "fallout_le" || folder == "fallout_pro") return fallout;
 	return none;
 }
 

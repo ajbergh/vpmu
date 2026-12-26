@@ -73,7 +73,7 @@ void spike3_machine::start(const config &cfg)
 	std::memset(m_keys, 0, sizeof(m_keys));
 	std::memset(m_node_frames, 0, sizeof(m_node_frames));
 	for (auto &row : m_inputs) std::memset(row, 0xff, sizeof(row)); // every switch open
-	m_drm.start(cfg.display_width, cfg.display_height, 60);
+	m_drm.start(cfg.display_width, cfg.display_height, 60, cfg.secondary_width, cfg.secondary_height);
 	m_video_frames.clear();
 	spike3_gl::display_config display = cfg.display;
 	if (display.lcd_storage.empty()) {

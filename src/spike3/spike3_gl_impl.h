@@ -67,11 +67,11 @@ struct spike3_gl::impl
 	binding host_bound;                    // what the host has current
 	void *share_root = nullptr;            // every context shares its textures with the first
 	void *readback_context = nullptr;      // the frame's own, which reads the flipped picture
-	readback rb;
+	readback rb, rb2;                      // primary / second display readback state
 	std::map<uint64_t, GLuint> program;    // guest context -> its program in use (glUseProgram)
 	std::set<uint64_t> draw_error;         // contexts owed GL_INVALID_OPERATION for a draw not sent
 	std::vector<uint8_t> rgba;             // conversion scratch
-	std::vector<uint8_t> scratch;          // a frame read back, when the host gave no storage
+	std::vector<uint8_t> scratch, scratch2; // frames read back, when the host gave no storage
 
 	std::map<uint64_t, buffer_object> bos; // guest pointer -> buffer object
 	std::map<uint32_t, uint64_t> bo_by_handle, bo_by_fd;
@@ -84,7 +84,7 @@ struct spike3_gl::impl
 	std::map<uint32_t, uint64_t> strings;  // glGetString name -> guest string
 	std::vector<uint64_t> extension_strings;
 	std::map<uint64_t, uint64_t> egl_strings;
-	uint64_t flips = 0, delivered = 0, next_frame_ns = 0;
+	uint64_t flips = 0, flips2 = 0, delivered = 0, next_frame_ns = 0;
 	std::map<std::string, bool> noted;     // things logged once
 
 	explicit impl(spike3_drm &d) : drm(d) {}
@@ -98,8 +98,8 @@ struct spike3_gl::impl
 	host_api &gl(call &c);               // the calling thread's context, current on the host
 	bool no_program(call &c);
 	void *context_for(call &c, uint64_t guest_context);
-	void present(uint32_t fb, bool page_flip, uint64_t now_ns);
-	void read_frame(const buffer_object &bo, uint64_t now_ns);
+	void present(uint32_t crtc, uint32_t fb, bool page_flip, uint64_t now_ns);
+	void read_frame(const buffer_object &bo, bool secondary, uint64_t now_ns);
 
 	// The extensions the board's driver has, space separated (glGetString and glGetStringi both say them)
 	static std::string extension_list();

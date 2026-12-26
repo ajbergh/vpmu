@@ -10,6 +10,8 @@ extern "C" {
 
 #define S3_WIDTH 1280
 #define S3_HEIGHT 720
+#define S3_WIDTH2 800
+#define S3_HEIGHT2 480
 #define S3_RATE 44100
 
 // One machine on PinMAME's emulation thread. All counts are frames or bytes.
@@ -26,6 +28,8 @@ unsigned s3_save(uint8_t *dst, unsigned capacity);
 void s3_io(int (*read_switch)(int), uint8_t *sol, unsigned nsol, uint8_t *lamp, unsigned nlamp);
 void s3_audio(int16_t **channels, int frames);
 const uint8_t *s3_lcd(unsigned *sequence);
+// The second physical display (Fallout's 800x480 Playfield LCD); null when the title has none
+const uint8_t *s3_lcd1(unsigned *sequence);
 
 #ifdef __cplusplus
 }

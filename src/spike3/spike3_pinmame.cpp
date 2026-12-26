@@ -49,8 +49,8 @@ struct session {
 	spike3_cpu cpu{mem};
 	spike3_linux os{cpu, mem};
 	spike3_machine board{mem};
-	std::vector<uint8_t> pixels, saved;
-	unsigned sequence = 0;
+	std::vector<uint8_t> pixels, pixels2, saved;
+	unsigned sequence = 0, sequence2 = 0;
 	uint64_t inventory_due = 0;
 	void (*log)(const char *);
 	bool stopped = false;
@@ -131,6 +131,15 @@ try {
 	board.display.on_frame = [&s](const uint8_t *, uint32_t w, uint32_t h, uint64_t, uint64_t) {
 		if (w == S3_WIDTH && h == S3_HEIGHT) ++s.sequence;
 	};
+	if (board.secondary_width && board.secondary_height) {
+		s.pixels2.resize(size_t(S3_WIDTH2) * S3_HEIGHT2 * 4);
+		board.display.secondary_lcd_width = S3_WIDTH2;
+		board.display.secondary_lcd_height = S3_HEIGHT2;
+		board.display.secondary_lcd_storage = s.pixels2;
+		board.display.on_secondary_frame = [&s](const uint8_t *, uint32_t w, uint32_t h, uint64_t, uint64_t) {
+			if (w == S3_WIDTH2 && h == S3_HEIGHT2) ++s.sequence2;
+		};
+	}
 	s.board.start(board);
 	s.board.outputs().set_game_held(board.game_held);
 	s.board.outputs().pokemon_servos = !std::strcmp(p->folder, "pokemon_le");
@@ -255,6 +264,12 @@ const uint8_t *s3_lcd(unsigned *sequence)
 {
 	*sequence = active ? active->sequence : 0;
 	return *sequence ? active->pixels.data() : nullptr;
+}
+
+const uint8_t *s3_lcd1(unsigned *sequence)
+{
+	*sequence = active && !active->pixels2.empty() ? active->sequence2 : 0;
+	return *sequence ? active->pixels2.data() : nullptr;
 }
 
 void s3_audio(int16_t **channels, int frames)

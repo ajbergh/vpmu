@@ -177,8 +177,11 @@ No other release should be inferred to work from an edition or folder name.
   does (unread bytes 0x55, status bit 2).
 - **`/dev/spidev4.0`**: the cabinet's own inputs (channel 0), at rest.
 - **`/dev/i2c-10`**: the 32 KiB EEPROMs at 0x50 and 0x57, the amplifier's registers.
-- **`/dev/dri/card1`**: KMS (`spike3_drm`), 1920x1080: dumb buffers, one CRTC, two connected HDMI connectors,
-  `PAGE_FLIP` with its completion events at 60 Hz.
+- **`/dev/dri/card1`**: KMS (`spike3_drm`), 1920x1080: dumb buffers, two connected HDMI connectors,
+  `PAGE_FLIP` with its completion events at 60 Hz. Fallout LE/Pro add a second CRTC behind connector A
+  advertising its declared 800x480 "Playfield LCD" (`spike3_profiles.h`); the GL layer reads that CRTC's
+  framebuffer back separately and PinMAME exposes it as display index 1 (its `spike3_lcd` table has a
+  second CORE_VIDEO layout; `spike3boot --frames` saves its frames as `lcd2_*.png`).
 
 ## Measured with Transformers MTMTE LE 1.00.0 (`spike3boot`, Windows x64)
 
@@ -568,21 +571,28 @@ Kiki has this exact version (`AC_DC_REMASTERED/0.87.0`), so its profile gives th
   `firmware_v1/v2/v3/v0`. Measured on Pokemon LE 0.87.0: slots 1/4/8/... report 1.41.0 from the firmware
   record. QR readers on profiles with `qr_f9_identity_verified` return their firmware major/minor in the 0xF9
   page-0 identity bytes 4/5.
+- **Fallout's second 800x480 display**: Fallout LE 0.80.0 and Fallout Pro 0.80.0/0.81.0 profiles' declared
+  secondary display ("Playfield LCD", `fb_index` 1) is now modelled end to end: `spike3_drm` exposes a
+  second CRTC (id 51) with connector A at 800x480 and its own encoder (41) / CRTC flip events; the GL layer
+  has a second readback/PBO set and `on_secondary_frame`; `s3_lcd1` and `spike3.c` expose PinMAME display
+  index 1 via a second CORE_VIDEO layout (`S3_WIDTH2` 800 x `S3_HEIGHT2` 480) on Fallout sets only. Measured
+  with Fallout Pro 0.80.0 (`test_host.py`): `frames=5760 pictures=222 second_frames=2880 second_pictures=1`
+  with 800x480 nonblack frames delivered, and `spike3boot --frames` saved 800x480 `lcd2_*.png` frames.
 - **Profile patches**: all verified profile tables are in `spike3_patches_data.inc`; PinMAME's `s3_start`
   applies them automatically; `spike3boot --patch --version <ver>` applies the same table (an empty version
   works only for a folder with one profiled release, such as AC/DC). `--version` also selects version-specific
   boards, rest/hold facts and firmware-record anchors for the harness.
 - **Validation**: `vpmu_rombuild_tests` 187 passed (VPMU_TEST_BIG=0); `spike3_key.py` passed; `test_host.py`
-  passed for AC/DC Remastered 0.87.0 (frames 2880, pictures 422, saved 301299) and Pokemon LE 0.87.0 (frames
-  2880, pictures 432, saved 274520). `spike3boot --devices --patch --rest` also checked the AC/DC and Pokemon
-  inventories (85/27/403 and 82/22/380).
+  passed for AC/DC Remastered 0.87.0 (frames 2880, pictures 422, saved 301299), Pokemon LE 0.87.0 (frames
+  2880, pictures 432, saved 274520) and Fallout Pro 0.80.0 (frames 5760, pictures 222, second_frames 2880,
+  second_pictures 1, saved 378997). `spike3boot --devices --patch --rest` also checked the AC/DC and Pokemon
+  inventories (85/27/403 and 82/22/380); a separate DRM ioctl test checked the dual-screen resources,
+  connectors, encoders, GETCRTC/SETCRTC, PAGE_FLIP events and single-screen rejection.
 
 ### Not yet ported from Kiki (the next gaps)
 
 - Optional node-bus packages' identity/calibration/signing replies and topper WS2812 lamp grammar; the
   Magikarp topper's letter aggregation.
-- Fallout LE/Pro's second 800x480 KMS CRTC / "Playfield LCD" (a second CRTC, GL readback surface and second
-  display in PinMAME; `spike3_drm` still models one CRTC and two mirrored connectors).
 - The qualified LED/driver models: `0x72` SetLEDMask, `0x14` SetNumLEDsInput, `0x42` servo strobe, `0x45`
   CoilShiftData, `0x46` CoilSetMask, motor-pair `0x50` and the bridge's WS2812 light strips (`0x29`/`0x2a`/
   `0x2b`/`0x2c`/`0x2f`).

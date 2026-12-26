@@ -16,7 +16,7 @@
 static UINT8 *nvBlock;
 static unsigned nvSize;
 static UINT8 sol[CORE_MODOUT_SOL_MAX + 1], lamp[CORE_MODOUT_LAMP_MAX + 1];
-static UINT32 lastFrame;
+static UINT32 lastFrame, lastFrame2;
 static int running;
 
 #ifdef LIBPINMAME
@@ -161,22 +161,53 @@ static INTERRUPT_GEN(spike3_io) { if (running) sync_outputs(0); }
 static INTERRUPT_GEN(spike3_vblank) { core_updateSw(0); if (running) sync_outputs(1); }
 static int spike3_getSol(int no) { return no >= CORE_FIRSTCUSTSOL && no <= CORE_MODOUT_SOL_MAX ? sol[no] : 0; }
 
+static void spike3_copy_video(struct mame_bitmap *bitmap, const core_tLCDLayout *layout, const UINT8 *pixels, int width, int height)
+{
+	const int left = layout->left, top = layout->top;
+	const int w = bitmap->width - left < width ? bitmap->width - left : width;
+	const int h = bitmap->height - top < height ? bitmap->height - top : height;
+	int y, x;
+	if (w <= 0 || h <= 0) return;
+	for (y = 0; y < h; y++) {
+		const UINT8 *row = pixels + y * width * 4;
+		if (bitmap->depth == 32) memcpy((UINT8 *)bitmap->line[top + y] + left * 4, row, w * 4);
+		else for (x = 0; x < w; x++, row += 4)
+			((UINT16 *)bitmap->line[top + y])[left + x] = ((row[2] >> 3) << 10) | ((row[1] >> 3) << 5) | (row[0] >> 3);
+	}
+}
+static void spike3_clear_video(struct mame_bitmap *bitmap, const core_tLCDLayout *layout, int width, int height)
+{
+	const int left = layout->left, top = layout->top;
+	const int w = bitmap->width - left < width ? bitmap->width - left : width;
+	const int h = bitmap->height - top < height ? bitmap->height - top : height;
+	const int bytes = (bitmap->depth + 7) / 8;
+	int y;
+	if (w <= 0 || h <= 0) return;
+	for (y = 0; y < h; y++) memset((UINT8 *)bitmap->line[top + y] + left * bytes, 0, w * bytes);
+}
 static PINMAME_VIDEO_UPDATE(spike3_lcd_video)
 {
 	unsigned seq;
 	const UINT8 *pixels = s3_lcd(&seq);
-	int y, x, w = bitmap->width < S3_WIDTH ? bitmap->width : S3_WIDTH;
 	if (core_video_key(&lastFrame, seq) && CORE_VIDEO_KEEP_UNCHANGED) return;
 	if (!pixels) { fillbitmap(bitmap, 0, NULL); return; }
-	for (y = 0; y < S3_HEIGHT && y < bitmap->height; y++) {
-		const UINT8 *row = pixels + y * S3_WIDTH * 4;
-		if (bitmap->depth == 32) memcpy(bitmap->line[y], row, w * 4);
-		else for (x = 0; x < w; x++, row += 4)
-			((UINT16 *)bitmap->line[y])[x] = ((row[2] >> 3) << 10) | ((row[1] >> 3) << 5) | (row[0] >> 3);
-	}
+	spike3_copy_video(bitmap, layout, pixels, S3_WIDTH, S3_HEIGHT);
+}
+static PINMAME_VIDEO_UPDATE(spike3_lcd2_video)
+{
+	unsigned seq;
+	const UINT8 *pixels = s3_lcd1(&seq);
+	if (core_video_key(&lastFrame2, seq) && CORE_VIDEO_KEEP_UNCHANGED) return;
+	if (!pixels) { spike3_clear_video(bitmap, layout, S3_WIDTH2, S3_HEIGHT2); return; }
+	spike3_copy_video(bitmap, layout, pixels, S3_WIDTH2, S3_HEIGHT2);
 }
 static core_tLCDLayout spike3_lcd[] = {
 	{0, 0, S3_HEIGHT, S3_WIDTH, CORE_VIDEO, (genf *)spike3_lcd_video, NULL}, {0}
+};
+// Fallout LE/Pro declare a second 800x480 "Playfield LCD" on its own KMS CRTC
+static core_tLCDLayout spike3_lcd_dual[] = {
+	{0, 0, S3_HEIGHT, S3_WIDTH, CORE_VIDEO, (genf *)spike3_lcd_video, NULL},
+	{0, 0, S3_HEIGHT2, S3_WIDTH2, CORE_VIDEO, (genf *)spike3_lcd2_video, NULL}, {0}
 };
 
 static void spike3_snd_update(int num, INT16 **buffer, int length) { s3_audio(buffer, length); }
@@ -208,6 +239,7 @@ static MACHINE_INIT(spike3)
 	const char *name = Machine->gamedrv->name;
 	char root[2048] = "";
 	lastFrame = 0;
+	lastFrame2 = 0;
 	memset(sol, 0, sizeof(sol));
 	find_root(name, root, sizeof(root));
 	core_setSw(1024, 1);
@@ -280,7 +312,9 @@ static core_tGameData spike3Data = {
 
 #define S3_SET(id, title, stem, folder, version, hash, large) \
 	INPUT_PORTS_START(id) CORE_PORTS SPIKE3_COMPORTS INPUT_PORTS_END \
-	static void init_##id(void) { core_gameData = &spike3Data; } \
+	static void init_##id(void) { \
+		spike3Data.lcdLayout = (!strcmp(folder, "fallout_le") || !strcmp(folder, "fallout_pro")) ? spike3_lcd_dual : spike3_lcd; \
+		core_gameData = &spike3Data; } \
 	ROM_START(id) ROM_REGION(4, REGION_USER1, ROMREGION_ERASE00) ROM_END \
 	CORE_GAMEDEFNV(id, title " (" version ", Spike 3 experimental)", 2026, "Stern", spike3, GAME_NOT_WORKING)
 #include "../spike3/spike3_sets.inc"

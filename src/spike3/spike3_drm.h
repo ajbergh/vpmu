@@ -25,9 +25,20 @@
 class spike3_drm
 {
 public:
+	// Guest-visible KMS object ids. The primary CRTC scans out the backbox LCD on connector B
+	// (ENCODER_COUNT=2 connectors: 33 = A, 34 = B). A title with a declared second display
+	// (Fallout's 800x480 Playfield LCD) adds CRTC_SECONDARY; connector A then advertises that mode
+	// on encoder ENCODER+1, while connector B stays primary on ENCODER.
+	static constexpr uint32_t CRTC_PRIMARY = 50, CRTC_SECONDARY = 51;
+	static constexpr uint32_t ENCODER = 40;
+	static constexpr uint32_t CONNECTOR = 33, OUTPUTS = 2;
+
 	explicit spike3_drm(spike3_memory &mem) : m_mem(mem) {}
 
-	void start(uint32_t width, uint32_t height, uint32_t hz);
+	// `secondary_width`/`secondary_height` 0: the single mirrored 1080p topology of the cabinet.
+	void start(uint32_t width, uint32_t height, uint32_t hz,
+		uint32_t secondary_width = 0, uint32_t secondary_height = 0);
+	bool has_secondary() const { return m_secondary_width && m_secondary_height; }
 
 	// -errno or the result; -25 (ENOTTY) for a request it does not model
 	int64_t ioctl(uint32_t req, uint64_t arg, uint64_t now_ns, std::string &note);
@@ -51,6 +62,8 @@ public:
 	void on_show(shown_fn f) { m_on_show = std::move(f); }
 	uint32_t width() const { return m_width; }
 	uint32_t height() const { return m_height; }
+	uint32_t secondary_width() const { return m_secondary_width; }
+	uint32_t secondary_height() const { return m_secondary_height; }
 
 	// The picture on the panel, as it was when it went up, as b,g,r,x bytes (little endian 0x00RRGGBB words,
 	// the fourth byte unused); false before the first one. From any thread. The shown buffer is copied only
@@ -62,10 +75,11 @@ private:
 	struct buffer { uint32_t width = 0, height = 0, bpp = 0, pitch = 0; uint64_t size = 0, addr = 0; };
 
 	spike3_memory &m_mem;
-	uint32_t m_width = 0, m_height = 0, m_hz = 60;
+	uint32_t m_width = 0, m_height = 0, m_secondary_width = 0, m_secondary_height = 0, m_hz = 60;
 	std::map<uint32_t, buffer> m_buffers;         // by handle
 	std::map<uint32_t, uint32_t> m_framebuffers;  // framebuffer id -> handle
-	uint32_t m_next_handle = 1, m_next_fb = 100, m_on_screen = 0;
+	std::map<uint32_t, uint32_t> m_on_screen;     // CRTC id -> framebuffer id
+	uint32_t m_next_handle = 1, m_next_fb = 100;
 	uint64_t m_shown = 0;
 	std::mutex m_lock;                            // the picture's copy against a reader on another thread
 	bool m_wanted = false;
@@ -75,6 +89,6 @@ private:
 	std::deque<flip> m_flips;                     // events owed, in order
 	shown_fn m_on_show;
 
-	void mode(uint8_t out[68]) const;
+	void mode(uint8_t out[68], uint32_t width, uint32_t height) const;
 	void copy_shown();
 };

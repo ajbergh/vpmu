@@ -11,9 +11,6 @@
 
 namespace {
 constexpr int64_t E_NOENT = 2, E_NOMEM = 12, E_FAULT = 14, E_INVAL = 22, E_NOTTY = 25;
-// object ids: one CRTC, and the CM4's two HDMI outputs (HDMI 1 is the backbox's primary display, which the game
-// reaches as its display number 1), each an encoder and a connector, both connected
-constexpr uint32_t CRTC = 50, ENCODER = 40, CONNECTOR = 33, OUTPUTS = 2;
 constexpr unsigned OFFSET_SHIFT = 28;                       // MAP_DUMB's offset: the handle up there
 
 void put16(uint8_t *p, uint32_t v) { const uint16_t x = uint16_t(v); std::memcpy(p, &x, 2); }
@@ -22,17 +19,20 @@ uint32_t get32(const uint8_t *p) { uint32_t v; std::memcpy(&v, p, 4); return v; 
 uint64_t get64(const uint8_t *p) { uint64_t v; std::memcpy(&v, p, 8); return v; }
 }
 
-void spike3_drm::start(uint32_t width, uint32_t height, uint32_t hz)
+void spike3_drm::start(uint32_t width, uint32_t height, uint32_t hz,
+	uint32_t secondary_width, uint32_t secondary_height)
 {
 	const std::lock_guard<std::mutex> lock(m_lock);
 	m_width = width;
 	m_height = height;
+	m_secondary_width = secondary_width;
+	m_secondary_height = secondary_height;
 	m_hz = hz;
 	m_buffers.clear();
 	m_framebuffers.clear();
 	m_next_handle = 1;
 	m_next_fb = 100;
-	m_on_screen = 0;
+	m_on_screen.clear();
 	m_shown = 0;
 	m_copy.clear();
 	m_copy_of = buffer();
@@ -94,16 +94,16 @@ int64_t spike3_drm::read(uint8_t *dst, uint64_t len, uint64_t now_ns)
 }
 
 // struct drm_mode_modeinfo, with blanking intervals a panel of the size could have
-void spike3_drm::mode(uint8_t out[68]) const
+void spike3_drm::mode(uint8_t out[68], uint32_t width, uint32_t height) const
 {
 	std::memset(out, 0, 68);
-	const uint32_t htotal = m_width + 160, vtotal = m_height + 30;
+	const uint32_t htotal = width + 160, vtotal = height + 30;
 	put32(out + 0, htotal * vtotal / 1000 * m_hz);
-	put16(out + 4, m_width); put16(out + 6, m_width + 48); put16(out + 8, m_width + 80); put16(out + 10, htotal);
-	put16(out + 14, m_height); put16(out + 16, m_height + 3); put16(out + 18, m_height + 13); put16(out + 20, vtotal);
+	put16(out + 4, width); put16(out + 6, width + 48); put16(out + 8, width + 80); put16(out + 10, htotal);
+	put16(out + 14, height); put16(out + 16, height + 3); put16(out + 18, height + 13); put16(out + 20, vtotal);
 	put32(out + 24, m_hz);
 	put32(out + 32, 0x48); // preferred, from the driver
-	std::snprintf(reinterpret_cast<char *>(out + 36), 32, "%ux%u", m_width, m_height);
+	std::snprintf(reinterpret_cast<char *>(out + 36), 32, "%ux%u", width, height);
 }
 
 int64_t spike3_drm::ioctl(uint32_t req, uint64_t arg, uint64_t now_ns, std::string &note)
@@ -125,27 +125,41 @@ int64_t spike3_drm::ioctl(uint32_t req, uint64_t arg, uint64_t now_ns, std::stri
 		std::memcpy(s + 8, &v, 8);
 		return done();
 	}
-	case 0xa0: // GETRESOURCES: four id lists, their counts, the size limits
+	case 0xa0: { // GETRESOURCES: four id lists, their counts, the size limits
 		put32(s + 32, 0);
-		ids(8, 36, CRTC); ids(16, 40, CONNECTOR, OUTPUTS); ids(24, 44, ENCODER, OUTPUTS);
+		const uint32_t crtcs = has_secondary() ? 2u : 1u;
+		if (get64(s + 8) && get32(s + 36) >= 1) m_mem.put<uint32_t>(get64(s + 8), CRTC_PRIMARY);
+		if (has_secondary() && get64(s + 8) && get32(s + 36) >= 2) m_mem.put<uint32_t>(get64(s + 8) + 4, CRTC_SECONDARY);
+		put32(s + 36, crtcs);
+		ids(16, 40, CONNECTOR, OUTPUTS); ids(24, 44, ENCODER, OUTPUTS);
 		put32(s + 48, 0); put32(s + 52, 7680); put32(s + 56, 0); put32(s + 60, 7680);
 		return done();
-	case 0xa1: // GETCRTC { u64 connectors; u32 count, crtc, fb, x, y, gamma, mode_valid; modeinfo }
-		if (get32(s + 12) != CRTC) return -E_NOENT;
-		put32(s + 16, m_on_screen); put32(s + 20, 0); put32(s + 24, 0); put32(s + 28, 256); put32(s + 32, 1);
-		mode(s + 36);
+	}
+	case 0xa1: { // GETCRTC { u64 connectors; u32 count, crtc, fb, x, y, gamma, mode_valid; modeinfo }
+		const uint32_t crtc = get32(s + 12);
+		if (crtc != CRTC_PRIMARY && !(has_secondary() && crtc == CRTC_SECONDARY)) return -E_NOENT;
+		const bool secondary = crtc == CRTC_SECONDARY;
+		const uint32_t w = secondary ? m_secondary_width : m_width, h = secondary ? m_secondary_height : m_height;
+		put32(s + 16, m_on_screen[crtc]); put32(s + 20, 0); put32(s + 24, 0); put32(s + 28, 256); put32(s + 32, 1);
+		mode(s + 36, w, h);
 		return done();
+	}
 	case 0xa2: { // SETCRTC, the same
-		if (get32(s + 12) != CRTC) return -E_NOENT;
+		const uint32_t crtc = get32(s + 12);
+		if (crtc != CRTC_PRIMARY && !(has_secondary() && crtc == CRTC_SECONDARY)) return -E_NOENT;
 		const uint32_t fb = get32(s + 16);
 		if (fb && !m_framebuffers.count(fb)) return -E_NOENT;
-		m_on_screen = fb;
-		if (fb) { m_shown++; copy_shown(); if (m_on_show) m_on_show(CRTC, fb, false, now_ns); }
+		m_on_screen[crtc] = fb;
+		if (fb) {
+			if (crtc == CRTC_PRIMARY) { m_shown++; copy_shown(); }
+			if (m_on_show) m_on_show(crtc, fb, false, now_ns);
+		}
 		return done();
 	}
 	case 0xb0: { // PAGE_FLIP { u32 crtc_id, fb_id, flags, reserved; u64 user_data }: the framebuffer is shown now, and
 		// with DRM_MODE_PAGE_FLIP_EVENT (1) its completion comes at the next vertical blank, after the last owed
-		if (get32(s) != CRTC) return -E_NOENT;
+		const uint32_t crtc = get32(s);
+		if (crtc != CRTC_PRIMARY && !(has_secondary() && crtc == CRTC_SECONDARY)) return -E_NOENT;
 		const uint32_t fb = get32(s + 4), flags = get32(s + 8);
 		if (!m_framebuffers.count(fb)) return -E_NOENT;
 		if (flags & 1) {
@@ -154,30 +168,46 @@ int64_t spike3_drm::ioctl(uint32_t req, uint64_t arg, uint64_t now_ns, std::stri
 			flip f;
 			f.due_ns = (after / vblank + 1) * vblank;
 			f.user_data = get64(s + 16);
-			f.crtc = CRTC;
+			f.crtc = crtc;
 			m_flips.push_back(f);
 		}
-		m_on_screen = fb;
-		m_shown++;
-		copy_shown();
-		if (m_on_show) m_on_show(CRTC, fb, true, now_ns);
+		m_on_screen[crtc] = fb;
+		if (crtc == CRTC_PRIMARY) { m_shown++; copy_shown(); }
+		if (m_on_show) m_on_show(crtc, fb, true, now_ns);
 		return 0;
 	}
-	case 0xa6: // GETENCODER { u32 encoder, type, crtc, possible_crtcs, possible_clones }
-		if (get32(s) < ENCODER || get32(s) >= ENCODER + OUTPUTS) return -E_NOENT;
-		put32(s + 4, 2); put32(s + 8, CRTC); put32(s + 12, 1); put32(s + 16, 0); // TMDS
+	case 0xa6: { // GETENCODER { u32 encoder, type, crtc, possible_crtcs, possible_clones }
+		const uint32_t encoder = get32(s);
+		if (encoder < ENCODER || encoder >= ENCODER + OUTPUTS) return -E_NOENT;
+		const bool secondary = has_secondary() && encoder == ENCODER + 1;
+		put32(s + 4, 2); // TMDS
+		put32(s + 8, secondary ? CRTC_SECONDARY : CRTC_PRIMARY);
+		put32(s + 12, secondary ? 2u : 1u); // bit 0 = CRTC_PRIMARY, bit 1 = CRTC_SECONDARY
+		put32(s + 16, 0);
 		return done();
+	}
 	case 0xa7: { // GETCONNECTOR { u64 encoders, modes, props, values; u32 modes, props, encoders, encoder, connector, type, type id, ... }
 		const uint32_t index = get32(s + 48) - CONNECTOR;
 		if (index >= OUTPUTS) return -E_NOENT;
-		if (get64(s + 8) && get32(s + 32) >= 1) { uint8_t m[68]; mode(m); if (!m_mem.write(get64(s + 8), m, sizeof(m))) return -E_FAULT; }
+		const bool dual = has_secondary();
+		const bool secondary = dual && index == 0; // connector A carries the second screen, B the backbox LCD
+		const uint32_t w = secondary ? m_secondary_width : m_width;
+		const uint32_t h = secondary ? m_secondary_height : m_height;
+		const uint32_t encoder = dual ? (secondary ? ENCODER + 1 : ENCODER) : ENCODER + index;
+		if (get64(s + 8) && get32(s + 32) >= 1) {
+			uint8_t m[68];
+			mode(m, w, h);
+			if (!m_mem.write(get64(s + 8), m, sizeof(m))) return -E_FAULT;
+		}
 		put32(s + 32, 1);
 		put32(s + 36, 0);
-		if (get64(s) && get32(s + 40) >= 1) m_mem.put<uint32_t>(get64(s), ENCODER + index);
+		if (get64(s) && get32(s + 40) >= 1) m_mem.put<uint32_t>(get64(s), encoder);
 		put32(s + 40, 1);
-		put32(s + 44, ENCODER + index);
+		put32(s + 44, encoder);
 		put32(s + 52, 11); put32(s + 56, index + 1); put32(s + 60, 1); // HDMI-A-1 and HDMI-A-2, both connected
-		put32(s + 64, 480); put32(s + 68, 111); put32(s + 72, 1);      // mm; the subpixel order unknown
+		put32(s + 64, secondary ? 154u : dual ? 477u : 480u);
+		put32(s + 68, secondary ? 86u : dual ? 268u : 111u);
+		put32(s + 72, 1);      // mm; the subpixel order unknown
 		return done();
 	}
 	case 0xae: { // ADDFB { u32 fb, width, height, pitch, bpp, depth, handle }
@@ -190,7 +220,7 @@ int64_t spike3_drm::ioctl(uint32_t req, uint64_t arg, uint64_t now_ns, std::stri
 	}
 	case 0xaf: // RMFB
 		if (!m_framebuffers.erase(get32(s))) return -E_NOENT;
-		if (m_on_screen == get32(s)) m_on_screen = 0;
+		for (auto &crtc : m_on_screen) if (crtc.second == get32(s)) crtc.second = 0;
 		return 0;
 	case 0xb2: { // CREATE_DUMB { u32 height, width, bpp, flags, handle, pitch; u64 size }
 		const uint32_t height = get32(s), width = get32(s + 4), bpp = get32(s + 8);
@@ -230,7 +260,8 @@ void spike3_drm::copy_shown()
 {
 	const std::lock_guard<std::mutex> lock(m_lock);
 	if (!m_wanted) return;
-	const auto fb = m_framebuffers.find(m_on_screen);
+	const auto screen = m_on_screen.find(CRTC_PRIMARY);
+	const auto fb = screen == m_on_screen.end() ? m_framebuffers.end() : m_framebuffers.find(screen->second);
 	const auto b = fb == m_framebuffers.end() ? m_buffers.end() : m_buffers.find(fb->second);
 	if (b == m_buffers.end()) return;
 	m_copy_of = b->second;
