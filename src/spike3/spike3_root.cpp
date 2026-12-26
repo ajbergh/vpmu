@@ -52,6 +52,8 @@ void configure(spike3_machine::config &mcfg, spike3_linux::config &cfg, const st
 	mcfg.game_held = facts.game_held;
 	mcfg.folder = title;
 	mcfg.version = version;
+	mcfg.secondary_width = facts.secondary_width;
+	mcfg.secondary_height = facts.secondary_height;
 	cfg.root = root;
 	cfg.executable = game;
 	cfg.directory = "/games";

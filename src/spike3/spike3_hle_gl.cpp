@@ -128,9 +128,24 @@ bool spike3_gl::impl::no_program(call &c)
 
 // The game flipped to a framebuffer: the buffer object behind it is the picture, and its texture holds
 // what the game drew. Read in the host's own context (textures are shared; framebuffers are not)
-void spike3_gl::impl::present(uint32_t fb, bool page_flip, uint64_t now_ns)
+void spike3_gl::impl::present(uint32_t crtc, uint32_t fb, bool page_flip, uint64_t now_ns)
 {
 	(void)page_flip;
+	const bool secondary = drm.has_secondary() && crtc == spike3_drm::CRTC_SECONDARY;
+	if (secondary) {
+		flips2++;
+		if (!cfg.on_secondary_frame && cfg.secondary_lcd_storage.empty()) return;
+		if (flips2 == 1 || flips2 % 600 == 0)
+			log("gl: secondary frame " + std::to_string(flips2) + " flipped at " + std::to_string(now_ns / 1000000) + " ms");
+		if (!host) return;
+		const uint32_t handle = drm.handle_of_framebuffer(fb);
+		const auto h = bo_by_handle.find(handle);
+		if (h == bo_by_handle.end()) { note_once("flip-nobo2", "gl: a secondary flip to a framebuffer that is no buffer object of the game's GBM"); return; }
+		const buffer_object &bo = bos[h->second];
+		if (!bo.texture) { note_once("flip-notex2", "gl: a secondary flip to a buffer the game has drawn nothing into yet"); return; }
+		read_frame(bo, true, now_ns);
+		return;
+	}
 	flips++;
 	if (flips == 1 || flips % 600 == 0)
 		log("gl: frame " + std::to_string(flips) + " flipped at " + std::to_string(now_ns / 1000000) + " ms");
@@ -159,15 +174,22 @@ void spike3_gl::impl::present(uint32_t fb, bool page_flip, uint64_t now_ns)
 		api.eglDestroySurface(display, window_surface);
 		window_surface = nullptr;
 	}
-	read_frame(bo, now_ns);
+	read_frame(bo, false, now_ns);
 }
 
-void spike3_gl::impl::read_frame(const buffer_object &bo, uint64_t now_ns)
+void spike3_gl::impl::read_frame(const buffer_object &bo, bool secondary, uint64_t now_ns)
 {
+	const uint32_t target_w = secondary ? cfg.secondary_lcd_width : cfg.lcd_width;
+	const uint32_t target_h = secondary ? cfg.secondary_lcd_height : cfg.lcd_height;
+	std::span<uint8_t> &storage = secondary ? cfg.secondary_lcd_storage : cfg.lcd_storage;
+	auto &callback = secondary ? cfg.on_secondary_frame : cfg.on_frame;
+	auto &frame_count = secondary ? flips2 : flips;
+	readback &r = secondary ? rb2 : rb;
+	std::vector<uint8_t> &scratch_buf = secondary ? scratch2 : scratch;
 	// PinMAME's host display may be smaller than the guest KMS surface.
 	// Scale before readback so only the host's pixels cross the GPU boundary.
-	const bool scale = !cfg.lcd_storage.empty() && (bo.width != cfg.lcd_width || bo.height != cfg.lcd_height);
-	const uint32_t w = scale ? cfg.lcd_width : bo.width, h = scale ? cfg.lcd_height : bo.height;
+	const bool scale = !storage.empty() && (bo.width != target_w || bo.height != target_h);
+	const uint32_t w = scale ? target_w : bo.width, h = scale ? target_h : bo.height;
 	const size_t row = size_t(w) * 4, bytes = row * h;
 	if (!w || !h) return;
 	make_current(ROOT);
@@ -182,64 +204,64 @@ void spike3_gl::impl::read_frame(const buffer_object &bo, uint64_t now_ns)
 		else std::memcpy(dst, src, row);
 	};
 	uint8_t *out;
-	if (w == cfg.lcd_width && h == cfg.lcd_height && cfg.lcd_storage.size() == bytes) out = cfg.lcd_storage.data();
-	else { scratch.resize(bytes); out = scratch.data(); }
+	if (w == target_w && h == target_h && storage.size() == bytes) out = storage.data();
+	else { scratch_buf.resize(bytes); out = scratch_buf.data(); }
 
 	GLint prev_fb = 0, prev_pack = 0;
 	api.glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prev_fb);
 	api.glGetIntegerv(GL_PIXEL_PACK_BUFFER_BINDING, &prev_pack);
-	if (!rb.fbo) api.glGenFramebuffers(1, &rb.fbo);
-	api.glBindFramebuffer(GL_FRAMEBUFFER, rb.fbo);
+	if (!r.fbo) api.glGenFramebuffers(1, &r.fbo);
+	api.glBindFramebuffer(GL_FRAMEBUFFER, r.fbo);
 	api.glFramebufferTexture2D(GL_FRAMEBUFFER, 0x8CE0 /* COLOR_ATTACHMENT0 */, GL_TEXTURE_2D, bo.texture, 0);
 	if (scale) {
 		constexpr GLenum draw_fb = 0x8ca9, color_attachment = 0x8ce0, color_bit = 0x4000, linear = 0x2601;
-		if (!rb.scaled_fbo) {
+		if (!r.scaled_fbo) {
 			GLint prev_texture = 0;
 			api.glGetIntegerv(GL_TEXTURE_BINDING_2D, &prev_texture);
-			api.glGenTextures(1, &rb.scaled_texture);
-			api.glBindTexture(GL_TEXTURE_2D, rb.scaled_texture);
+			api.glGenTextures(1, &r.scaled_texture);
+			api.glBindTexture(GL_TEXTURE_2D, r.scaled_texture);
 			api.glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
 			api.glBindTexture(GL_TEXTURE_2D, GLuint(prev_texture));
-			api.glGenFramebuffers(1, &rb.scaled_fbo);
-			api.glBindFramebuffer(draw_fb, rb.scaled_fbo);
-			api.glFramebufferTexture2D(draw_fb, color_attachment, GL_TEXTURE_2D, rb.scaled_texture, 0);
+			api.glGenFramebuffers(1, &r.scaled_fbo);
+			api.glBindFramebuffer(draw_fb, r.scaled_fbo);
+			api.glFramebufferTexture2D(draw_fb, color_attachment, GL_TEXTURE_2D, r.scaled_texture, 0);
 		}
-		api.glBindFramebuffer(draw_fb, rb.scaled_fbo);
+		api.glBindFramebuffer(draw_fb, r.scaled_fbo);
 		api.glBlitFramebuffer(0, 0, bo.width, bo.height, 0, 0, w, h, color_bit, linear);
-		api.glBindFramebuffer(GL_FRAMEBUFFER, rb.scaled_fbo);
+		api.glBindFramebuffer(GL_FRAMEBUFFER, r.scaled_fbo);
 	}
 	// what the game drew has to be there: its context's commands go first
 	if (api.glFlush) api.glFlush();
 	bool got = false;
 	if (api.glMapBufferRange && api.glUnmapBuffer) {
-		if (rb.bytes != bytes) {
-			if (rb.bytes) {
-				api.glDeleteBuffers(PBOS, rb.pbo);
-				for (GLsync &f : rb.fence) { if (f) api.glDeleteSync(f); f = nullptr; }
+		if (r.bytes != bytes) {
+			if (r.bytes) {
+				api.glDeleteBuffers(PBOS, r.pbo);
+				for (GLsync &f : r.fence) { if (f) api.glDeleteSync(f); f = nullptr; }
 			}
-			api.glGenBuffers(PBOS, rb.pbo);
-			for (GLuint b : rb.pbo) { api.glBindBuffer(GL_PIXEL_PACK_BUFFER, b); api.glBufferData(GL_PIXEL_PACK_BUFFER, GLsizeiptr(bytes), nullptr, GL_STREAM_READ); }
-			rb.bytes = uint32_t(bytes);
-			rb.next = 0;
+			api.glGenBuffers(PBOS, r.pbo);
+			for (GLuint b : r.pbo) { api.glBindBuffer(GL_PIXEL_PACK_BUFFER, b); api.glBufferData(GL_PIXEL_PACK_BUFFER, GLsizeiptr(bytes), nullptr, GL_STREAM_READ); }
+			r.bytes = uint32_t(bytes);
+			r.next = 0;
 		}
 		// this frame into the next buffer; out of the others the newest the GPU has finished. A frame it has
 		// not finished by the time its buffer comes round again is dropped
-		const int n = PBOS, cur = rb.next;
-		if (rb.fence[cur]) { api.glDeleteSync(rb.fence[cur]); rb.fence[cur] = nullptr; }
-		api.glBindBuffer(GL_PIXEL_PACK_BUFFER, rb.pbo[cur]);
+		const int n = PBOS, cur = r.next;
+		if (r.fence[cur]) { api.glDeleteSync(r.fence[cur]); r.fence[cur] = nullptr; }
+		api.glBindBuffer(GL_PIXEL_PACK_BUFFER, r.pbo[cur]);
 		api.glReadPixels(0, 0, GLsizei(w), GLsizei(h), format, GL_UNSIGNED_BYTE, nullptr);
-		rb.fence[cur] = api.glFenceSync(0x9117 /* GL_SYNC_GPU_COMMANDS_COMPLETE */, 0);
+		r.fence[cur] = api.glFenceSync(0x9117 /* GL_SYNC_GPU_COMMANDS_COMPLETE */, 0);
 		// the host draws into no window, so nothing else sends the frame's commands before the next flip
 		// looks at its fence
 		api.glFlush();
-		rb.next = (cur + 1) % n;
+		r.next = (cur + 1) % n;
 		for (int k = 1; k < n; k++) {
 			const int i = (cur - k + n) % n;
-			if (!rb.fence[i]) continue;
+			if (!r.fence[i]) continue;
 			// GL_SYNC_FLUSH_COMMANDS_BIT, no wait: GL_ALREADY_SIGNALED or GL_CONDITION_SATISFIED
-			const GLenum st = api.glClientWaitSync(rb.fence[i], 0x1, 0);
+			const GLenum st = api.glClientWaitSync(r.fence[i], 0x1, 0);
 			if (st != 0x911A && st != 0x911C) continue;
-			api.glBindBuffer(GL_PIXEL_PACK_BUFFER, rb.pbo[i]);
+			api.glBindBuffer(GL_PIXEL_PACK_BUFFER, r.pbo[i]);
 			if (const uint8_t *p = static_cast<const uint8_t *>(api.glMapBufferRange(GL_PIXEL_PACK_BUFFER, 0, GLsizeiptr(bytes), GL_MAP_READ_BIT))) {
 				for (uint32_t y = 0; y < h; y++) copy_row(out + size_t(y) * row, p + size_t(y) * row);
 				api.glUnmapBuffer(GL_PIXEL_PACK_BUFFER);
@@ -247,7 +269,7 @@ void spike3_gl::impl::read_frame(const buffer_object &bo, uint64_t now_ns)
 			}
 			for (int j = k; j < n; j++) {
 				const int o = (cur - j + n) % n;
-				if (rb.fence[o]) { api.glDeleteSync(rb.fence[o]); rb.fence[o] = nullptr; }
+				if (r.fence[o]) { api.glDeleteSync(r.fence[o]); r.fence[o] = nullptr; }
 			}
 			break;
 		}
@@ -259,9 +281,9 @@ void spike3_gl::impl::read_frame(const buffer_object &bo, uint64_t now_ns)
 		got = true;
 	}
 	api.glBindFramebuffer(GL_FRAMEBUFFER, GLuint(prev_fb));
-	if (!got || !cfg.on_frame) return;
+	if (!got || !callback) return;
 	delivered++;
-	cfg.on_frame(out, w, h, flips, now_ns);
+	callback(out, w, h, frame_count, now_ns);
 }
 
 // ---------------------------------------------------------------- the libraries
@@ -293,6 +315,6 @@ bool spike3_gl::start(const display_config &cfg, std::function<void (const std::
 	s.video = cfg.video_frames;
 	s.log_fn = std::move(log);
 	s.host = s.start_host();
-	s.drm.on_show([&s](uint32_t, uint32_t fb, bool page_flip, uint64_t now_ns) { s.present(fb, page_flip, now_ns); });
+	s.drm.on_show([&s](uint32_t crtc, uint32_t fb, bool page_flip, uint64_t now_ns) { s.present(crtc, fb, page_flip, now_ns); });
 	return s.host;
 }

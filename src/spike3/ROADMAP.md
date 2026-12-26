@@ -70,10 +70,13 @@ PinMAME start and `spike3boot --patch --version`; per-version board lists includ
 slots; rest/hold facts (Pokemon Meowth Up, Trap Door/Top Gate latching) and topper lamp group corrections
 (Pokemon topper lamps on slot 12) are in; GetVersion walks the game's loaded firmware record using Kiki's
 node-bus anchors (IMAGE_HEADER/LEGACY layouts) before the `.hex`/static fallbacks, with QR 0xF9 page-0
-identity; four more Kiki executable hashes are pinned. Validation: `vpmu_rombuild_tests` 187 passed,
-`spike3_key.py`, and `test_host.py` on AC/DC 0.87.0 and Pokemon LE 0.87.0. Remaining gaps: optional topper
-packages and WS2812 topper lamp grammar, Fallout's second 800x480 display, qualified LED/driver commands
-(0x72/0x14/0x42/0x45/0x46/0x50), bridge WS2812 strips, QR 0xF2/IC service, and full mech models.
+identity; four more Kiki executable hashes are pinned. Fallout's declared second 800x480 "Playfield LCD" is
+also supported end to end: a second DRM CRTC/encoder on connector A, separate GL readback and `s3_lcd1`, and
+a second PinMAME CORE_VIDEO layout (display index 1) only on Fallout sets. Validation:
+`vpmu_rombuild_tests` 187 passed, `spike3_key.py`, and `test_host.py` on AC/DC 0.87.0, Pokemon LE 0.87.0 and
+Fallout Pro 0.80.0 (frames 5760, second_frames 2880, second_pictures 1). Remaining gaps: optional topper
+packages and WS2812 topper lamp grammar, qualified LED/driver commands (0x72/0x14/0x42/0x45/0x46/0x50),
+bridge WS2812 strips, QR 0xF2/IC service, and full mech models.
 
 ## Rules for every phase
 

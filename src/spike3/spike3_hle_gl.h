@@ -50,6 +50,11 @@ public:
 		// Optional storage owned by the embedding machine, of the frame's size, which a frame is read into
 		// where it can be: it must stay writable at a stable address until emulation stops
 		std::span<uint8_t> lcd_storage;
+		// Fallout's declared second display (800x480 "Playfield LCD", its own KMS CRTC/framebuffer):
+		// the secondary frame is read back into secondary_lcd_storage and/or on_secondary_frame
+		uint32_t secondary_lcd_width = 0, secondary_lcd_height = 0;
+		std::span<uint8_t> secondary_lcd_storage;
+		std::function<void (const uint8_t *pixels, uint32_t width, uint32_t height, uint64_t frame, uint64_t now_ns)> on_secondary_frame;
 		bool bgra = false;
 		void *native_window = nullptr; // standalone EGL presentation, bypass CPU readback
 		int window_width = 0, window_height = 0;

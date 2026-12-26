@@ -25,7 +25,8 @@ def main(dll, game, images=None):
         Path(folder).mkdir(exist_ok=True)
     config = Config(0, 44100, os.fsencode(str(Path.cwd()) + os.sep))
     hooks = []
-    frames = pictures = samples = audible = 0
+    frames = pictures = second_frames = second_pictures = 0
+    samples = audible = 0
     ptr = c.c_void_p
     integer = c.c_int
 
@@ -37,12 +38,18 @@ def main(dll, game, images=None):
 
     @hook(2, None, integer, ptr, c.POINTER(integer))
     def display(index, data, layout, user):
-        nonlocal frames, pictures
+        nonlocal frames, pictures, second_frames, second_pictures
         frames += 1
-        if data and layout[4:6] == [1280, 720]:
+        if index == 0 and data and layout[4:6] == [1280, 720]:
             size = layout[4] * layout[5] * (layout[6] // 8)
             if any(c.cast(data, c.POINTER(c.c_ubyte))[0:size:8191]):
                 pictures += 1
+        if index == 1:
+            second_frames += 1
+            if data and layout[4:6] == [800, 480]:
+                size = layout[4] * layout[5] * (layout[6] // 8)
+                if any(c.cast(data, c.POINTER(c.c_ubyte))[0:size:8191]):
+                    second_pictures += 1
 
     @hook(3, integer, c.POINTER(integer))
     def audio_info(info, user):
@@ -94,8 +101,11 @@ def main(dll, game, images=None):
     finally:
         lib.PinmameStop()
     saved = nv.stat().st_size if nv.exists() else 0
-    print(f'{frames=} {pictures=} {samples=} {audible=} {lamps=} {served=} {armed=} {saved=}')
-    if not all((samples >= 44100 * 48, pictures, audible, lamps, served, armed, saved)):
+    print(f'{frames=} {pictures=} {second_frames=} {second_pictures=} '
+          f'{samples=} {audible=} {lamps=} {served=} {armed=} {saved=}')
+    dual = game.startswith('fallout_')
+    if not all((samples >= 44100 * 48, pictures, audible, lamps, served, armed, saved,
+                not dual or (second_frames and second_pictures))):
         raise SystemExit(1)
 
 

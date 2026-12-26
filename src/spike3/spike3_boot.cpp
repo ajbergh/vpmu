@@ -382,9 +382,13 @@ int main(int argc, char **argv)
 	mcfg.log = [](const std::string &line) { std::fprintf(stderr, "[spike3] %s\n", line.c_str()); };
 	// the LCD: frames to PNG files, one every frame_ms of emulated time; or, with --window, every frame
 	// in a window
-	uint64_t next_frame_ns = 0, saved = 0;
+	uint64_t next_frame_ns = 0, next_frame2_ns = 0, saved = 0, saved2 = 0;
 	mcfg.display.gl_dir = gl_dir;
 	mcfg.display.bgra = false;
+	if (mcfg.secondary_width && mcfg.secondary_height) {
+		mcfg.display.secondary_lcd_width = mcfg.secondary_width;
+		mcfg.display.secondary_lcd_height = mcfg.secondary_height;
+	}
 	bool audio_live = false;
 #if defined(_WIN32)
 	audio_out sound_out;
@@ -423,6 +427,19 @@ int main(int argc, char **argv)
 				std::fprintf(stderr, "[spike3] frame %llu (%ux%u) saved as %s%s\n", (unsigned long long)frame, w, h, frames.c_str(), name);
 			}
 		};
+		if (mcfg.secondary_width && mcfg.secondary_height) {
+			mcfg.display.on_secondary_frame = [&](const uint8_t *rgba, uint32_t w, uint32_t h, uint64_t frame, uint64_t now_ns) {
+				if (now_ns < next_frame2_ns) return;
+				const uint64_t every = uint64_t(frame_ms * 1e6);
+				next_frame2_ns = now_ns - now_ns % every + every;
+				char name[64];
+				std::snprintf(name, sizeof(name), "/lcd2_%07.3f.png", double(now_ns) / 1e9);
+				if (spike3_write_png(frames + name, rgba, w, h)) {
+					saved2++;
+					std::fprintf(stderr, "[spike3] second display frame %llu (%ux%u) saved as %s%s\n", (unsigned long long)frame, w, h, frames.c_str(), name);
+				}
+			};
+		}
 	}
 	machine.start(mcfg);
 
@@ -615,7 +632,7 @@ int main(int argc, char **argv)
 	std::fprintf(stderr, "%s\n", os.thread_summary().c_str());
 	std::fprintf(stderr, "%s\n", os.device_summary().c_str());
 	std::fprintf(stderr, "%s\n", machine.summary().c_str());
-	std::fprintf(stderr, "[spike3] the game flipped %llu pictures to the panel (%.1f a second of emulated time), %llu saved\n",
-		(unsigned long long)machine.graphics().frames(), double(machine.graphics().frames()) / (double(total) / double(cfg.clock_hz)), (unsigned long long)saved);
+	std::fprintf(stderr, "[spike3] the game flipped %llu pictures to the panel (%.1f a second of emulated time), %llu saved, %llu second display saved\n",
+		(unsigned long long)machine.graphics().frames(), double(machine.graphics().frames()) / (double(total) / double(cfg.clock_hz)), (unsigned long long)saved, (unsigned long long)saved2);
 	return os.state() == spike3_linux::status::running ? 0 : 1;
 }

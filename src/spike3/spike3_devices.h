@@ -66,6 +66,8 @@ public:
 		// The title folder and version for profile-driven inventory group corrections (spike3_profiles.h)
 		std::string folder, version;
 		uint32_t display_width = 1920, display_height = 1080;
+		// A declared second display (spike3_profiles.h: Fallout's 800x480 Playfield LCD); 0 = single screen
+		uint32_t secondary_width = 0, secondary_height = 0;
 		spike3_gl::display_config display;   // the LCD: ANGLE's directory and where the frames go
 	};
 

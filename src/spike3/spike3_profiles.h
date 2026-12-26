@@ -22,6 +22,8 @@ struct facts
 	std::vector<std::pair<uint8_t, uint8_t>> game_held;
 	// The special topper's LED bank (0 when the profile declares none)
 	uint8_t topper_lamp_slot = 0;
+	// A second physical display, off its own framebuffer/CRTC (Fallout LE/Pro: 800x480 "Playfield LCD")
+	uint16_t secondary_width = 0, secondary_height = 0;
 };
 
 // The facts for a title folder ("pokemon_le", ...) and version ("0.87.0"); an empty version matches
