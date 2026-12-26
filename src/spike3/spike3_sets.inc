@@ -20,6 +20,7 @@ S3_SET(pokemon_088h, "Pokemon LE", "pokemon_le", "pokemon_le", "0.88.0", "66af4d
 S3_SET(pokemon_085, "Pokemon Pro", "pokemon_pro", "pokemon_pro", "0.85.0", "", 0)
 S3_SET(swars_085h, "Star Wars LE", "starwars_le", "star_wars_2025_le", "0.85.0", "", 0)
 S3_SET(swars_097h, "Star Wars LE", "starwars_le", "star_wars_2025_le", "0.97.0", "0e993e9bcda0595c9d7f7b11c23a17d15ab1b1092bd317e57e3ad25c048523f1", 0)
+S3_SET(swars_098h, "Star Wars LE", "starwars_le", "star_wars_2025_le", "0.98.0", "", 0)
 S3_SET(tfmt_086h, "Transformers MTMTE LE", "transformers_mtmte_le", "transformers_mtmte_le", "0.86.0", "", 0)
 S3_SET(tfmt_087h, "Transformers MTMTE LE", "transformers_mtmte_le", "transformers_mtmte_le", "0.87.0", "", 0)
 S3_SET(twdr_091h, "Walking Dead Remastered LE", "walking_dead_remastered_le", "walking_dead_remastered_le", "0.91.0", "", 0)

@@ -14,7 +14,10 @@ not establish that a release boots or plays. The measurements below are developm
 
 In Games > Add a game, use **Folder...** to select a readable filesystem containing
 `games/<title>/game` and `lib` or `lib64`. Choose the ROM destination and click **Build**.
-The builder checks the executable against the known SHA-256 values in the set list.
+The builder checks the executable against the known SHA-256 values in the set list. A card whose release has an
+entry without a digest (e.g. `swars_098h`) is linked by its card name and version as an unverified set; the log
+prints the executable's SHA-256. The log also shows the extractor's own progress lines and the gigabytes written,
+since a 64 GB card takes several minutes to unpack and extract.
 It creates a directory junction on Windows or a symbolic link elsewhere. Keep the
 source in place. Existing sets are preserved.
 
@@ -23,7 +26,7 @@ On Windows, select a Stern `.sdcard-secure.raw.zip` or `.sdcard-secure.raw` and 
 passes it to the configured local extractor via standard input. The CLI accepts
 `--key-file -` for a line of hexadecimal input. VPMU keeps extracted games under
 `%LOCALAPPDATA%\VPMU\images`. Allow space there for the expanded card and the game.
-A retry reuses the temporary card until the build finishes or stops.
+A retry reuses the temporary card until the build finishes or stops. Pause holds the extractor, and Stop ends it.
 
 This option requires Python 3.11 or newer with `cryptography` and a trusted local
 Kiki `spk-extract` installation. In `%LOCALAPPDATA%\VPMU\spike3-tools.txt`, put

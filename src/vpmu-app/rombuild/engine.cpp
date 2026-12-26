@@ -1983,6 +1983,32 @@ bool Builder::spike3_card(const fs::path& path)
    return ends_with_any(name_of(path), { ".sdcard-secure.raw.zip", ".sdcard-secure.raw" });
 }
 
+namespace
+{
+// Bytes in the tree being extracted, for the progress line: a walk of the files as they are so far
+uintmax_t directory_bytes(const fs::path& dir)
+{
+   std::error_code ec;
+   if (!fs::is_directory(dir, ec))
+      return 0;
+   uintmax_t total = 0;
+   for (fs::recursive_directory_iterator it(dir, fs::directory_options::skip_permission_denied, ec), end; it != end && !ec; it.increment(ec))
+   {
+      std::error_code file_error;
+      if (it->is_regular_file(file_error))
+         total += it->file_size(file_error);
+   }
+   return total;
+}
+
+std::string gigabytes(uintmax_t bytes)
+{
+   char text[32];
+   std::snprintf(text, sizeof(text), "%.1f GB", static_cast<double>(bytes) / 1e9);
+   return text;
+}
+} // namespace
+
 std::string Builder::open_spike3(const fs::path& input, const std::string& card, const fs::path& out_dir)
 {
 #ifdef _WIN32
@@ -2056,7 +2082,7 @@ from cryptography.hazmat.primitives.ciphers import Cipher
 os.symlink=win.stub_symlink
 win.guard_materialize_state(se)
 key=bytes.fromhex(sys.stdin.buffer.read().decode('ascii'))
-dest=sys.argv[3]
+dest=win.extended_path(sys.argv[3]) if hasattr(win,'extended_path') else sys.argv[3]
 try:
  cache=os.path.join(dest+'.tmp','card.raw') if sys.argv[2].lower().endswith('.zip') else None
  with se.raw_image_path(sys.argv[2],raw_cache=cache) as raw:
@@ -2065,39 +2091,99 @@ try:
 except SystemExit as e:
  sys.exit(2 if 'wrong key' in str(e).lower() else 1)
 )";
-         auto command = L"\"" + exe.native() + L"\" -E -B -P -c \"" + code + L"\" \"" +
+         auto command = L"\"" + exe.native() + L"\" -u -E -B -P -c \"" + code + L"\" \"" +
             scripts.native() + L"\" \"" + fs::absolute(input).native() + L"\" \"" + dest.native() + L"\"";
          SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
-         HANDLE read = nullptr, write = nullptr;
-         if (!CreatePipe(&read, &write, &sa, 8192))
-            throw BuildError("Cannot open the SPIKE 3 input pipe.");
+         HANDLE read = nullptr, write = nullptr, said_read = nullptr, said_write = nullptr;
+         if (!CreatePipe(&read, &write, &sa, 8192) || !CreatePipe(&said_read, &said_write, &sa, 8192))
+         {
+            for (HANDLE h : { read, write, said_read, said_write })
+               if (h)
+                  CloseHandle(h);
+            throw BuildError("Cannot open the SPIKE 3 input and output pipes.");
+         }
          STARTUPINFOW si{};
          si.cb = sizeof(si);
          si.dwFlags = STARTF_USESTDHANDLES;
          si.hStdInput = read;
-         si.hStdOutput = si.hStdError = CreateFileW(L"NUL", GENERIC_WRITE, FILE_SHARE_WRITE | FILE_SHARE_READ,
-            &sa, OPEN_EXISTING, 0, nullptr);
+         si.hStdOutput = si.hStdError = said_write;
          PROCESS_INFORMATION pi{};
-         const bool started = si.hStdOutput != INVALID_HANDLE_VALUE && SetHandleInformation(write, HANDLE_FLAG_INHERIT, 0) &&
+         const bool started = SetHandleInformation(write, HANDLE_FLAG_INHERIT, 0) &&
+            SetHandleInformation(said_read, HANDLE_FLAG_INHERIT, 0) &&
             CreateProcessW(exe.c_str(), command.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, scripts.c_str(), &si, &pi);
          CloseHandle(read);
-         if (si.hStdOutput != INVALID_HANDLE_VALUE)
-            CloseHandle(si.hStdOutput);
+         CloseHandle(said_write);
          DWORD sent = 0;
          if (started)
             WriteFile(write, key.data(), static_cast<DWORD>(key.size()), &sent, nullptr);
          SecureZeroMemory(key.data(), key.size());
          CloseHandle(write);
          if (!started)
+         {
+            CloseHandle(said_read);
             throw BuildError("Cannot start the configured SPIKE 3 extractor.");
+         }
          CloseHandle(pi.hThread);
+         // What the extractor says, as it says it (its phases, and any error): read it to the log
+         std::thread said_reader([this, said_read] {
+            std::string text;
+            char buffer[4096];
+            DWORD got = 0;
+            while (ReadFile(said_read, buffer, sizeof(buffer), &got, nullptr) && got)
+            {
+               text.append(buffer, buffer + got);
+               for (size_t line = text.find('\n'); line != std::string::npos; line = text.find('\n'))
+               {
+                  std::string one = text.substr(0, line);
+                  if (!one.empty() && one.back() == '\r')
+                     one.pop_back();
+                  if (!one.empty())
+                     say(one);
+                  text.erase(0, line + 1);
+               }
+            }
+            if (!text.empty())
+               say(text);
+         });
          stage("Opening SPIKE 3 card and extracting game", -1);
+         // pause holds the extractor itself, not just the build after it
+         using SuspendResume = LONG(NTAPI*)(HANDLE);
+         const auto ntdll = GetModuleHandleW(L"ntdll.dll");
+         const auto suspend = ntdll ? reinterpret_cast<SuspendResume>(GetProcAddress(ntdll, "NtSuspendProcess")) : nullptr;
+         const auto resume = ntdll ? reinterpret_cast<SuspendResume>(GetProcAddress(ntdll, "NtResumeProcess")) : nullptr;
+         bool suspended = false;
+         // The card image is unpacked to <dest>.tmp first: say how much has come out, or how much the game has,
+         // while it runs (a 64 GB card's image takes minutes)
+         const auto raw = images / (dest.filename().native() + L".tmp") / "card.raw";
+         auto last_stage = std::chrono::steady_clock::now() - std::chrono::seconds(2);
          while (WaitForSingleObject(pi.hProcess, 200) == WAIT_TIMEOUT)
+         {
             if (cancelled())
                TerminateProcess(pi.hProcess, 1);
+            else if (paused() && !suspended && suspend)
+               suspended = suspend(pi.hProcess) == 0;
+            else if (!paused() && suspended && resume)
+            {
+               resume(pi.hProcess);
+               suspended = false;
+            }
+            const auto now = std::chrono::steady_clock::now();
+            if (now - last_stage >= std::chrono::seconds(1))
+            {
+               last_stage = now;
+               std::error_code ec;
+               const uintmax_t unpacking = fs::file_size(fs::path(raw.native() + L".partial"), ec);
+               if (!ec && unpacking)
+                  stage("Opening SPIKE 3 card: unpacking its image (" + gigabytes(unpacking) + " written)", -1);
+               else
+                  stage("Opening SPIKE 3 card and extracting game (" + gigabytes(directory_bytes(dest)) + " written)", -1);
+            }
+         }
          DWORD status = 1;
          GetExitCodeProcess(pi.hProcess, &status);
          CloseHandle(pi.hProcess);
+         said_reader.join();
+         CloseHandle(said_read);
          check();
          if (status == 2 && !fs::exists(dest))
          {
@@ -2134,18 +2220,38 @@ std::string Builder::install_spike3(const fs::path& source, const std::string& c
          folder = set.folder;
          stage("Checking SPIKE 3 game version", -1);
          digest = sha256_file(game);
+         say("SPIKE 3 game executable SHA-256: " + digest);
          check();
       }
       if (!digest.empty() && digest == set.digest)
          match = &set;
    }
+   if (!match && !folder.empty() && !card.empty())
+   {
+      // a version the set list has without a digest (an empty entry): by the card's own title and version
+      for (const auto& set : spike3_sets)
+      {
+         if (*set.digest || folder != set.folder)
+            continue;
+         std::string version = set.version;
+         std::replace(version.begin(), version.end(), '.', '_');
+         const std::string suffix = "-" + version + "_spike3";
+         if (begins_with_i(card, std::string(set.stem) + suffix) || begins_with_i(card, std::string(set.folder) + suffix))
+         {
+            match = &set;
+            break;
+         }
+      }
+   }
    if (!match)
-      throw BuildError("Unknown SPIKE 3 game or unverified executable version in " + u8(root));
+      throw BuildError("Unknown SPIKE 3 game or unverified executable version in " + u8(root)
+         + (digest.empty() ? std::string() : " (game SHA-256 " + digest + ")"));
    if (!card.empty())
    {
       std::string version = match->version;
       std::replace(version.begin(), version.end(), '.', '_');
-      if (card.rfind(std::string(match->stem) + "-" + version + "_spike3", 0) != 0)
+      const std::string suffix = "-" + version + "_spike3";
+      if (!begins_with_i(card, std::string(match->stem) + suffix) && !begins_with_i(card, std::string(match->folder) + suffix))
          throw BuildError("The SPIKE 3 card name and extracted game version do not match.");
    }
    const std::string id = match->id;
