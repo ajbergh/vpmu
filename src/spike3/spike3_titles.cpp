@@ -12,32 +12,26 @@
 
 namespace spike3_titles {
 
-std::vector<spike3_machine::board> boards_for(const std::string &folder)
+std::vector<spike3_machine::board> boards_for(const std::string &folder, bool newer_playfield)
 {
 	using board = spike3_machine::board;
-	if (folder == "transformers_mtmte_le") {
-		// the cabinet board and the two playfield boards (Kiki: TRANSFORMERS_MTMTE_LE 0.86.0/0.87.0, slots 1, 8, 9;
-		// the QR reader at slot 4 is not fitted here yet)
-		return {
-			board{ 1, 0x042D502B, "pinnode", "LPC1112_101", false, false },
-			board{ 8, 0x042D502B, "pinnode", "LPC1112_101", false, false },
-			board{ 9, 0x042D502B, "pinnode", "LPC1112_101", false, false },
-		};
-	}
-	if (folder == "ac_dc_remastered") {
-		// AC/DC Remastered 0.87.0 (Kiki: AC_DC_REMASTERED/0.87.0): the cabinet board (slot 1, LPC1112/101), the QR
-		// reader (slot 4), the backbox LED board (slot 7, ws2812node) and the three playfield boards (8, 9, 10,
-		// LPC1313)
-		return {
-			board{ 1, 0x042D502B, "pinnode", "LPC1112_101", false, false },
-			board{ 4, 0x00140040, "node4", "LPC1124_303", false, true },
-			board{ 7, 0x2C40102B, "ws2812node", "LPC1313", false, false },
-			board{ 8, 0x2C40102B, "pinnode", "LPC1313", false, false },
-			board{ 9, 0x2C40102B, "pinnode", "LPC1313", false, false },
-			board{ 10, 0x2C40102B, "pinnode", "LPC1313", false, false },
-		};
-	}
-	return {};
+	const bool acdc = folder == "ac_dc_remastered", star = folder == "star_wars_2025_le";
+	if (!acdc && !star && folder != "transformers_mtmte_le" && folder != "walking_dead_remastered_le"
+		&& folder != "pokemon_le" && folder != "pokemon_pro" && folder != "fallout_le" && folder != "fallout_pro") return {};
+	std::vector<board> result;
+	auto add = [&](uint8_t slot, const char *family, bool large) {
+		result.push_back(board{ slot, large ? 0x2C40102Bu : 0x042D502Bu, family, large ? "LPC1313" : "LPC1112_101" });
+	};
+	add(1, "pinnode", false);
+	if (star) add(2, "ws2812node", true);
+	result.push_back(board{ 4, 0x00140040, "node4", "LPC1124_303", false, true });
+	if (star || acdc) add(7, "ws2812node", true);
+	const bool large = acdc || folder == "fallout_pro" || newer_playfield;
+	add(8, "pinnode", large);
+	add(9, "pinnode", large);
+	if (acdc) add(10, "pinnode", true);
+	if (folder == "pokemon_le" || folder == "fallout_le") add(10, "spiservonode", folder == "fallout_le");
+	return result;
 }
 
 } // namespace spike3_titles

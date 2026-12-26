@@ -1,0 +1,62 @@
+// license:BSD-3-Clause
+
+#include "spike3_root.h"
+
+#include <cstdio>
+#include <filesystem>
+
+namespace spike3_root {
+
+std::vector<uint8_t> read_host_file(const std::string &path)
+{
+	std::vector<uint8_t> out;
+	if (FILE *f = std::fopen(path.c_str(), "rb")) {
+		std::fseek(f, 0, SEEK_END);
+		const long n = std::ftell(f);
+		std::fseek(f, 0, SEEK_SET);
+		out.resize(size_t(n > 0 ? n : 0));
+		if (n > 0 && std::fread(out.data(), 1, out.size(), f) != out.size()) out.clear();
+		std::fclose(f);
+	}
+	return out;
+}
+
+void configure(spike3_machine::config &mcfg, spike3_linux::config &cfg, const std::string &root,
+	const std::string &title, const std::string &game, const std::string &hostname)
+{
+	const std::string game_dir = root + "/games/" + title;
+	mcfg.read_file = [game_dir](const std::string &name, std::vector<uint8_t> &out) { out = read_host_file(game_dir + "/" + name); return !out.empty(); };
+	// any file of the machine by the path the game gives: the clips are "./assets/lcd/..." below the title's folder
+	mcfg.read_guest_file = [root, title](const std::string &path, std::vector<uint8_t> &out) {
+		// A guest asset name must stay under the extracted root.
+		if (path.find("..") != std::string::npos || path.find_first_of(":\\\\") != std::string::npos) return false;
+		auto attempt = [&](const std::string &candidate) { if (out.empty()) out = read_host_file(candidate); return !out.empty(); };
+		if (!path.empty() && path[0] == '/') return attempt(root + path) || attempt(root + "/games" + path);
+		std::string rel = path;
+		while (rel.rfind("./", 0) == 0) rel = rel.substr(2);
+		return attempt(root + "/games/" + title + "/" + rel) || attempt(root + "/" + rel);
+	};
+	mcfg.list_game_files = [game_dir]() {
+		std::vector<std::string> names;
+		std::error_code ec;
+		for (const auto &e : std::filesystem::directory_iterator(game_dir, ec)) names.push_back(e.path().filename().string());
+		return names;
+	};
+	// the title's boards (slot, chip, firmware family): what its cabinet holds (spike3_titles.h)
+	mcfg.boards = spike3_titles::boards_for(title);
+	cfg.root = root;
+	cfg.executable = game;
+	cfg.directory = "/games";
+	cfg.environment = {
+		"HOME=/tmp/kiki/home", "PATH=/bin:/usr/bin", "LD_LIBRARY_PATH=/usr/lib64:/usr/lib:/lib64:/lib",
+		"HOSTNAME=" + hostname, "GAMES_PATH=/games", "GAME=/games/game", "CONAGENT=/games/conagent",
+		"BOOT_DISPLAY=/games/spike3/bin/boot_display", "DPRINT=/games/spike3/bin/dprint",
+		"SPIKE_MENU_PATH=/games/spike3/spike_menu", "OS_UPDATE_PATH=/connectivity/os_update",
+		"DOWNLOADED_SPK_PATH=/connectivity/update", "DOWNLOADED_SPK_AVAILABLE=/connectivity/update/UPDATE_REQUESTED",
+		"MACHINE_REBOOTS_PATH=/connectivity/machine_reboots", "CORE_FILE_PATH=/connectivity/dump/cores",
+		"GAMES_RESTARTS_PATH=/tmp/game_restarts", "CONNECTIVITY_CACHE_CLEARED=/tmp/connectivity_cache_cleared",
+	};
+	cfg.directories = { "/tmp", "/run", "/dev/shm", "/data", "/connectivity", "/var/tmp", "/tmp/kiki/home" };
+}
+
+} // namespace spike3_root
