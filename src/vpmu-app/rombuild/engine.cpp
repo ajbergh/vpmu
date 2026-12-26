@@ -23,6 +23,7 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <winioctl.h>
 #else
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -1598,8 +1599,72 @@ bool skipped_folder(const fs::path& p)
    return false;
 }
 
+struct Spike3Set
+{
+   const char *id, *stem, *folder, *version, *digest;
+};
+constexpr Spike3Set spike3_sets[] = {
+#define S3_SET(id, title, stem, folder, version, digest, large) { #id, stem, folder, version, digest },
+#include "../../spike3/spike3_sets.inc"
+#undef S3_SET
+};
+
+// Keep the extracted filesystem intact, including its internal junctions.
+void link_root(const fs::path& root, const fs::path& target)
+{
+#ifdef _WIN32
+   const std::wstring path = root.native();
+   if (path.size() < 2 || path.size() > 4000 || path[1] != L':')
+      throw BuildError("Choose a SPIKE 3 folder on a local drive.");
+   const std::wstring substitute = L"\\??\\" + path;
+   // Mount point reparse buffer with two NUL-terminated UTF-16 paths.
+   const WORD sub = static_cast<WORD>(substitute.size() * sizeof(wchar_t));
+   const WORD print = static_cast<WORD>(path.size() * sizeof(wchar_t));
+   std::vector<WORD> data(8 + substitute.size() + path.size() + 2);
+   data[0] = IO_REPARSE_TAG_MOUNT_POINT & 0xffff;
+   data[1] = IO_REPARSE_TAG_MOUNT_POINT >> 16;
+   data[2] = 12 + sub + print;
+   data[5] = sub;
+   data[6] = sub + 2;
+   data[7] = print;
+   std::memcpy(data.data() + 8, substitute.data(), sub);
+   std::memcpy(data.data() + 9 + substitute.size(), path.data(), print);
+   if (!fs::create_directory(target))
+      throw BuildError("Destination already exists: " + u8(target));
+   HANDLE h = CreateFileW(target.c_str(), GENERIC_WRITE, 0, nullptr, OPEN_EXISTING,
+      FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+   DWORD returned = 0;
+   const bool ok = h != INVALID_HANDLE_VALUE && DeviceIoControl(h, FSCTL_SET_REPARSE_POINT,
+      data.data(), static_cast<DWORD>(data.size() * sizeof(WORD)), nullptr, 0, &returned, nullptr);
+   const DWORD error = GetLastError();
+   if (h != INVALID_HANDLE_VALUE)
+      CloseHandle(h);
+   if (!ok)
+   {
+      RemoveDirectoryW(target.c_str());
+      throw BuildError("Cannot create SPIKE 3 junction in " + u8(target) + " (Windows error " + std::to_string(error) + ").");
+   }
+#else
+   fs::create_directory_symlink(root, target);
+#endif
+}
+
 void find_in(const fs::path& folder, std::vector<fs::path>& found)
 {
+   std::error_code probe;
+   if (fs::is_directory(folder / "games", probe))
+   {
+      for (const auto& set : spike3_sets)
+      {
+         std::error_code error;
+         const auto game = folder / "games" / set.folder / "game";
+         if (fs::is_regular_file(game, error))
+         {
+            found.push_back(game);
+            return;
+         }
+      }
+   }
    std::vector<std::pair<std::string, fs::path>> files, folders;
    std::error_code ec;
    fs::directory_iterator it(folder, fs::directory_options::skip_permission_denied, ec);
@@ -1632,7 +1697,7 @@ void find_in(const fs::path& folder, std::vector<fs::path>& found)
             found.push_back(path);
          kits.push_back(kit);
       }
-      else if (ends_with_any(name, { ".iso.zip", ".sdcard.raw.zip", ".spk" }) || spooky_is_package(name) || spooky_is_godot_update(name))
+      else if (ends_with_any(name, { ".iso.zip", ".sdcard.raw.zip", ".sdcard-secure.raw.zip", ".sdcard-secure.raw", ".spk" }) || spooky_is_package(name) || spooky_is_godot_update(name))
          found.push_back(path);
       else if (spooky_is_pkg(name) && (spooky_pkg_zip_length(path) >= 0 || openpgp_is_passphrase_file(path) || spooky_pkg_is_gzip(path)))
          found.push_back(path);
@@ -1912,11 +1977,82 @@ static void refuse_zipped_package(const fs::path& input)
                     "Spike 2 game's set comes from its SD card image: choose the .sdcard.raw.zip from Stern's SD card images page.");
 }
 
+bool Builder::spike3_card(const fs::path& path)
+{
+   return ends_with_any(name_of(path), { ".sdcard-secure.raw.zip", ".sdcard-secure.raw" });
+}
+
+std::string Builder::install_spike3(const fs::path& source, const std::string& card, const fs::path& out_dir)
+{
+   const auto root = fs::canonical(source);
+   if (!fs::is_regular_file(root / "lib" / "ld-linux-aarch64.so.1") &&
+       !fs::is_regular_file(root / "lib64" / "ld-linux-aarch64.so.1"))
+      throw BuildError("Choose the full SPIKE 3 filesystem containing games and lib.");
+   const Spike3Set* match = nullptr;
+   std::string folder, digest;
+   for (const auto& set : spike3_sets)
+   {
+      const auto game = root / "games" / set.folder / "game";
+      if (!fs::is_regular_file(game))
+         continue;
+      if (folder != set.folder)
+      {
+         if (!folder.empty())
+            throw BuildError("Choose a single SPIKE 3 game's filesystem.");
+         folder = set.folder;
+         stage("Checking SPIKE 3 game version", -1);
+         digest = sha256_file(game);
+         check();
+      }
+      if (!digest.empty() && digest == set.digest)
+         match = &set;
+   }
+   if (!match)
+      throw BuildError("Unknown SPIKE 3 game or unverified executable version in " + u8(root));
+   if (!card.empty())
+   {
+      std::string version = match->version;
+      std::replace(version.begin(), version.end(), '.', '_');
+      if (card.rfind(std::string(match->stem) + "-" + version + "_spike3", 0) != 0)
+         throw BuildError("The SPIKE 3 card name and extracted game version do not match.");
+   }
+   const std::string id = match->id;
+   const auto dir = set_folder(out_dir, id);
+   for (auto p = fs::weakly_canonical(fs::absolute(dir)); ; p = p.parent_path())
+   {
+      std::error_code error;
+      if (fs::equivalent(root, p, error))
+         throw BuildError("Choose a ROM folder outside the SPIKE 3 filesystem.");
+      if (p == p.root_path())
+         break;
+   }
+   check();
+   fs::create_directories(dir);
+   const auto target = dir / id;
+   if (fs::exists(fs::symlink_status(target)))
+   {
+      if (keep_existing)
+         throw SetSkipped(id + " already exists.");
+      throw BuildError("Keeping existing set " + u8(target));
+   }
+   link_root(root, target);
+   say("Linked SPIKE 3 " + id + " to " + u8(root) + ". Keep this folder in place.");
+   return u8(target);
+}
+
 std::string Builder::build_one(const std::vector<fs::path>& inputs, const fs::path& out_dir)
 {
    std::error_code ec;
    if (inputs.empty())
       throw BuildError("Choose the game's software: a file, or a folder.");
+   if (spike3_card(inputs.front()) && fs::is_regular_file(inputs.front(), ec))
+   {
+      if (inputs.size() != 2 || !fs::is_directory(inputs[1], ec))
+         throw BuildError("Encrypted SPIKE 3 card. Use Folder... to select its readable filesystem containing games and lib.");
+      return install_spike3(inputs[1], name_of(inputs.front()), out_dir);
+   }
+   if (inputs.size() == 1 && inputs[0].filename() == "game" && inputs[0].parent_path().parent_path().filename() == "games")
+      return install_spike3(inputs[0].parent_path().parent_path().parent_path(), "", out_dir);
    if (inputs.size() == 1 && fs::is_directory(inputs[0], ec))
       return build_folder(inputs[0], out_dir);
    // A Pedretti kit's files: a package says so by its name, or the card image by its own
@@ -1998,6 +2134,8 @@ std::string Builder::build_one(const std::vector<fs::path>& inputs, const fs::pa
    }
    for (const auto& name : names)
    {
+      if (spike3_card(path_u8(name)))
+         throw BuildError("Encrypted SPIKE 3 card. Select its readable filesystem with Folder...");
       if (pulp_fiction_is_download(name))
          return build_cgc(pulp_fiction_codes, input, out_dir, false);
       if (cactus_canyon_is_download(name))

@@ -129,6 +129,7 @@ public:
    std::string summary;
 
    // The game's software in a folder and its subfolders, in the order a folder's build reads it
+   static bool spike3_card(const fs::path& path);
    static std::vector<fs::path> find_software(const fs::path& folder);
    // The earlier build of this folder into this output folder that did not finish, in a few words; empty if none
    static std::string earlier_run(const fs::path& folder, const fs::path& out_dir);
@@ -182,6 +183,7 @@ private:
       const std::function<std::string(OutFile&)>& verify, const std::function<Bytes(OutFile&, int64_t comment_at)>& comment = {});
 
    // the machines
+   std::string install_spike3(const fs::path& source, const std::string& card, const fs::path& out_dir);
    std::string build_one(const std::vector<fs::path>& inputs, const fs::path& out_dir);
    std::string build_folder(const fs::path& folder, const fs::path& out_dir);
    std::string tally() const;

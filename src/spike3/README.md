@@ -10,6 +10,20 @@ at the system-call level, and the node boards, the netbridge, the LCD and the so
 and Transformers LE 1.00.0. These entries are marked experimental. Registration alone does
 not establish that a release boots or plays. The measurements below are development history.
 
+## Installing through VPMU
+
+In Games > Add a game, use **Folder...** to select a readable filesystem containing
+`games/<title>/game` and `lib` or `lib64`. Choose the ROM destination and click **Build**.
+The builder checks the executable against the known SHA-256 values in the set list.
+It creates a directory junction on Windows or a symbolic link elsewhere. Keep the
+source in place. Existing sets are preserved.
+
+If you select a Stern `.sdcard-secure.raw.zip` or `.sdcard-secure.raw` first, use
+**Choose extracted folder...** to pair it with the readable filesystem. VPMU checks
+the card filename against the detected game and version. It cannot extract an encrypted
+card on its own. The equivalent command for a readable folder is
+`VPMU --build "C:\Games\acdc" --out "D:\PinMAME\roms"`.
+
 ## Using extracted games
 
 1. Use your own complete extracted filesystem. For example, set `SPIKE3_IMAGES` to the directory
