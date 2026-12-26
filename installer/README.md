@@ -120,6 +120,22 @@ and its `install.sh`, for the same VPX folders.
 
 ## Building
 
+For a local Windows x64 installer with Spike 3 enabled, run this from the repository root:
+
+    pwsh -File scripts/build-installer.ps1
+
+The script builds the plugin, app and viewer in Release mode. It writes
+`build/installer/VPMU-v<version>-windows-x64-setup.exe` without running it.
+Use `-OutputDir` to choose a different destination and `-Jobs` to set build parallelism.
+Install Visual Studio with C++ x64 and Win32 tools, CMake and Inno Setup 6.7+.
+The first configuration downloads build dependencies.
+
+Use `-DynarmicDir` for a VPMUnleashed Dynarmic checkout with its submodules
+(auto-detected in `_deps/dynarmic`, `ext/dynarmic` or `../dynarmic-vpmu`).
+Use `-AngleDir` for a folder with x64 libEGL.dll, libGLESv2.dll and ANGLE-NOTICES.txt.
+By default the script tries `_deps/angle` then the plugin directory recorded by the local VPMU setup.
+Use `-Iscc` if ISCC.exe is outside the standard install folders and PATH.
+
 Windows: Inno Setup 6.7 or newer (the `windows-2025-vs2026` runner has it), from an unpacked Windows package with
 `VPMU.exe` and `vpmu_view.exe` in its top folder (the setup refuses to build without them, or with the viewer still
 in `plugins\vpmu`, the older layout; its hash list is made when it is built):
