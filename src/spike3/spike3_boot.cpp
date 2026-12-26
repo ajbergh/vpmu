@@ -34,11 +34,15 @@
 #if defined(_WIN32)
 #define NOMINMAX
 #include <windows.h>
+#include <mmsystem.h>
 #if defined(_MSC_VER)
 #pragma comment(lib, "user32.lib")
 #pragma comment(lib, "gdi32.lib")
+#pragma comment(lib, "winmm.lib")
 #endif
 #endif
+
+#include <thread>
 
 namespace {
 
@@ -159,8 +163,7 @@ private:
 		bmi.bmiHeader.biBitCount = 32;
 		bmi.bmiHeader.biCompression = BI_RGB;
 		HDC dc = GetDC(m_hwnd);
-		SetStretchBltMode(dc, HALFTONE);
-		SetBrushOrgEx(dc, 0, 0, nullptr);
+		SetStretchBltMode(dc, COLORONCOLOR); // 1920x1080 into 960x540: every other pixel, cheap
 		StretchDIBits(dc, 0, 0, cw, ch, 0, 0, int(m_width), int(m_height), m_pixels.data(), &bmi, DIB_RGB_COLORS, SRCCOPY);
 		ReleaseDC(m_hwnd, dc);
 	}
@@ -196,6 +199,72 @@ private:
 	std::vector<uint8_t> m_pixels;
 	uint32_t m_width = 0, m_height = 0;
 	bool m_closed = false;
+};
+
+// The card's sound as it is made: stereo 16-bit 44.1 kHz PCM through the system's waveOut, six 100 ms
+// buffers (600 ms in flight)
+class audio_out
+{
+public:
+	static constexpr size_t BUFFERS = 6, FRAMES = 4410, SAMPLES = FRAMES * 2;
+	bool open()
+	{
+		WAVEFORMATEX wf{};
+		wf.wFormatTag = WAVE_FORMAT_PCM;
+		wf.nChannels = 2;
+		wf.nSamplesPerSec = 44100;
+		wf.wBitsPerSample = 16;
+		wf.nBlockAlign = 4;
+		wf.nAvgBytesPerSec = 44100 * 4;
+		if (waveOutOpen(&m_wo, WAVE_MAPPER, &wf, 0, 0, CALLBACK_NULL) != MMSYSERR_NOERROR) return false;
+		m_data.resize(BUFFERS);
+		m_headers.resize(BUFFERS);
+		m_busy.assign(BUFFERS, false);
+		for (size_t i = 0; i < BUFFERS; i++) m_data[i].resize(SAMPLES);
+		return true;
+	}
+	void push(const std::vector<int16_t> &samples)
+	{
+		m_pending.insert(m_pending.end(), samples.begin(), samples.end());
+	}
+	void pump()
+	{
+		for (size_t i = 0; i < m_headers.size(); i++) {
+			if (m_busy[i] && (m_headers[i].dwFlags & WHDR_DONE)) {
+				waveOutUnprepareHeader(m_wo, &m_headers[i], sizeof(WAVEHDR));
+				m_busy[i] = false;
+			}
+		}
+		for (size_t i = 0; i < m_headers.size() && m_pending.size() >= SAMPLES; i++) {
+			if (m_busy[i]) continue;
+			std::copy(m_pending.begin(), m_pending.begin() + SAMPLES, m_data[i].begin());
+			m_pending.erase(m_pending.begin(), m_pending.begin() + SAMPLES);
+			WAVEHDR &h = m_headers[i];
+			h = {};
+			h.lpData = reinterpret_cast<LPSTR>(m_data[i].data());
+			h.dwBufferLength = DWORD(SAMPLES * 2);
+			if (waveOutPrepareHeader(m_wo, &h, sizeof(WAVEHDR)) != MMSYSERR_NOERROR) continue;
+			if (waveOutWrite(m_wo, &h, sizeof(WAVEHDR)) == MMSYSERR_NOERROR) m_busy[i] = true;
+			else waveOutUnprepareHeader(m_wo, &h, sizeof(WAVEHDR));
+		}
+	}
+	void close()
+	{
+		if (!m_wo) return;
+		waveOutReset(m_wo);
+		for (size_t i = 0; i < m_headers.size(); i++)
+			if (m_busy[i]) waveOutUnprepareHeader(m_wo, &m_headers[i], sizeof(WAVEHDR));
+		waveOutClose(m_wo);
+		m_wo = nullptr;
+	}
+	~audio_out() { close(); }
+
+private:
+	HWAVEOUT m_wo = nullptr;
+	std::vector<std::vector<int16_t>> m_data;
+	std::vector<WAVEHDR> m_headers;
+	std::vector<bool> m_busy;
+	std::vector<int16_t> m_pending;
 };
 
 #endif
@@ -264,8 +333,10 @@ int main(int argc, char **argv)
 	uint64_t next_frame_ns = 0, saved = 0;
 	mcfg.display.gl_dir = gl_dir;
 	mcfg.display.bgra = false;
+	bool audio_live = false;
 #if defined(_WIN32)
 	frame_window viewer;
+	audio_out sound_out;
 	if (window) {
 		if (!viewer.open("Spike 3 - " + title)) {
 			std::fprintf(stderr, "[spike3] --window: the window could not be created\n");
@@ -274,6 +345,9 @@ int main(int argc, char **argv)
 		mcfg.display.bgra = true; // 0x00RRGGBB words: a DIB
 		mcfg.display.want_frame = [](uint64_t, uint64_t) { return true; };
 		mcfg.display.on_frame = [&](const uint8_t *pixels, uint32_t w, uint32_t h, uint64_t, uint64_t) { viewer.update(pixels, w, h); };
+		// the window mode plays the game's sound as it is made
+		audio_live = sound_out.open();
+		if (!audio_live) std::fprintf(stderr, "[spike3] --window: waveOut did not open; silent\n");
 	}
 #else
 	if (window) {
@@ -424,7 +498,28 @@ int main(int argc, char **argv)
 				if (diag) diag_state(now_s);
 			}
 		}
-		if (!wav.empty()) { std::vector<int16_t> s = machine.audio().take(); sound.insert(sound.end(), s.begin(), s.end()); }
+		if (!wav.empty() || audio_live) {
+			std::vector<int16_t> s = machine.audio().take();
+#if defined(_WIN32)
+			if (audio_live) sound_out.push(s);
+#endif
+			if (!wav.empty()) sound.insert(sound.end(), s.begin(), s.end());
+		}
+#if defined(_WIN32)
+		if (audio_live) sound_out.pump();
+		if (window) {
+			// the panel and the sound run on the wall clock: a slice waits when the emulation is ahead
+			// of real time (it never sleeps when behind: it catches up instead)
+			const auto target = began + std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+				std::chrono::duration<double>(double(total) / double(cfg.clock_hz)));
+			const auto now_wall = std::chrono::steady_clock::now();
+			if (now_wall < target) {
+				const auto wait = target - now_wall;
+				const auto cap = std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::milliseconds(3));
+				std::this_thread::sleep_for(wait < cap ? wait : cap);
+			}
+		}
+#endif
 	}
 	if (!wav.empty()) {
 		const bool ok = write_wav(wav, sound);

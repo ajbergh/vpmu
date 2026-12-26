@@ -6,7 +6,13 @@
 #include "spike3_hle_video.h"
 
 #include <algorithm>
+#include <cstdlib>
 #include <cstring>
+
+#if defined(_M_X64) || defined(__SSE2__)
+#include <emmintrin.h>
+#define SPIKE3_HAVE_SSE2 1
+#endif
 
 #if defined(_WIN32)
 #define NOMINMAX
@@ -361,7 +367,8 @@ bool spike3_video_decoder::open(int codec_id, uint32_t width, uint32_t height, c
 	m_pkt = a.packet_alloc();
 	m_frame = a.frame_alloc();
 	if (!m_ctx || !m_pkt || !m_frame) return false;
-	a.opt_set(m_ctx, "threads", "1", 0); // one thread: pictures in step with what is fed
+	a.opt_set(m_ctx, "threads", "8", 0); // frame threads: a 1080p picture decodes in a fraction of the time
+	a.opt_set(m_ctx, "thread_type", "frame", 0);
 	// the decoder is given Annex B packets with the parameter sets in front (no extradata: the
 	// context's layout differs between FFmpeg majors, which this touched none of)
 	parse_parameter_sets(codec_id, extradata, extradata_size, m_nal_len, m_param);
@@ -394,7 +401,13 @@ void spike3_video_decoder::send(const uint8_t *data, size_t size, int64_t pts)
 	set_field<int64_t>(m_pkt, PKT_PTS, pts);
 	set_field<int64_t>(m_pkt, PKT_DTS, NO_PTS);
 	set_field<int>(m_pkt, PKT_STREAM_INDEX, 0);
-	a.send_packet(m_ctx, m_pkt);
+	// frame threads hold a few pictures in flight: when the decoder's queue is full the send is
+	// refused (EAGAIN) and the same packet goes again once a picture has come out
+	int r = a.send_packet(m_ctx, m_pkt);
+	for (int tries = 0; r == -11 && tries < 8; tries++) { // -11 = AVERROR(EAGAIN)
+		drain(false);
+		r = a.send_packet(m_ctx, m_pkt);
+	}
 	a.packet_unref(m_pkt);
 	drain(false);
 }
@@ -450,13 +463,78 @@ void spike3_video_decoder::convert(void *frame, picture &out)
 	out.height = uint32_t(h);
 	out.stride = uint32_t(w) * 4;
 	out.pts = field<int64_t>(frame, FRAME_PTS);
+	// A 1080p clip's picture at half size (960x540, each pixel the average of its 2x2 block): the
+	// host's work per picture - the conversion, the buffer, the texture upload - is a quarter of the
+	// full picture's, and the scene samples the texture scaled to the panel all the same
+	if (planar && w >= 1280 && h >= 720 && !(w & 1) && !(h & 1)) {
+		const int ow = w / 2, oh = h / 2;
+		out.width = uint32_t(ow);
+		out.height = uint32_t(oh);
+		out.stride = uint32_t(ow) * 4;
+		out.pts = field<int64_t>(frame, FRAME_PTS);
+		out.rgba.resize(size_t(ow) * oh * 4);
+		uint8_t *out_row = out.rgba.data();
+		for (int oy = 0; oy < oh; oy++) {
+			const uint8_t *y0 = plane[0] + size_t(oy * 2) * stride[0];
+			const uint8_t *y1 = y0 + stride[0];
+			const uint8_t *u = plane[1] + size_t(oy) * stride[1];
+			const uint8_t *v = plane[2] + size_t(oy) * stride[2];
+			for (int ox = 0; ox < ow; ox++, out_row += 4) {
+				const int yv = (int(y0[2 * ox]) + int(y0[2 * ox + 1]) + int(y1[2 * ox]) + int(y1[2 * ox + 1]) + 2) >> 2;
+				const int c = std::max(0, yv - 16), d = int(u[ox]) - 128, e = int(v[ox]) - 128;
+				const int r = (298 * c + 409 * e + 128) >> 8;
+				const int g = (298 * c - 100 * d - 208 * e + 128) >> 8;
+				const int b = (298 * c + 516 * d + 128) >> 8;
+				out_row[0] = uint8_t(r < 0 ? 0 : r > 255 ? 255 : r);
+				out_row[1] = uint8_t(g < 0 ? 0 : g > 255 ? 255 : g);
+				out_row[2] = uint8_t(b < 0 ? 0 : b > 255 ? 255 : b);
+				out_row[3] = 255;
+			}
+		}
+		return;
+	}
 	out.rgba.resize(size_t(w) * h * 4);
 	uint8_t *row = out.rgba.data();
 	for (int y = 0; y < h; y++) {
 		const uint8_t *Y = plane[0] + size_t(y) * stride[0];
 		const uint8_t *U = (planar ? plane[1] : plane[1]) + size_t(y / 2) * stride[1];
 		const uint8_t *V = (planar ? plane[2] : plane[1]) + size_t(y / 2) * stride[planar ? 2 : 1];
-		for (int x = 0; x < w; x++, row += 4) {
+		int x = 0;
+#ifdef SPIKE3_HAVE_SSE2
+		if (planar) {
+			// eight pixels at a time: the BT.601 sums in signed 16-bit lanes (each product's low 32-bit
+			// half shifted down by 8), then saturating packs to RGBA bytes
+			const __m128i zero = _mm_setzero_si128();
+			const __m128i sixteen = _mm_set1_epi16(16), off = _mm_set1_epi16(128);
+			const __m128i k298 = _mm_set1_epi16(298), k409 = _mm_set1_epi16(409), k100 = _mm_set1_epi16(100);
+			const __m128i k208 = _mm_set1_epi16(208), k516 = _mm_set1_epi16(516);
+			const __m128i ff = _mm_set1_epi8(char(0xff));
+			auto mul8 = [](__m128i v, __m128i k) {
+				// (v * k) >> 8 as sixteen-bit lanes: the high half's low byte and the low half's high byte
+				const __m128i hi = _mm_mulhi_epi16(v, k), lo = _mm_mullo_epi16(v, k);
+				return _mm_or_si128(_mm_slli_epi16(hi, 8), _mm_srli_epi16(lo, 8));
+			};
+			for (; x + 8 <= w; x += 8, row += 32) {
+				const __m128i y8 = _mm_loadl_epi64(reinterpret_cast<const __m128i *>(Y + x));
+				const __m128i y16 = _mm_unpacklo_epi8(y8, zero);
+				const int cx = x / 2;
+				const __m128i u4 = _mm_cvtsi32_si128(int(U[cx]) | (int(U[cx + 1]) << 8) | (int(U[cx + 2]) << 16) | (int(U[cx + 3]) << 24));
+				const __m128i v4 = _mm_cvtsi32_si128(int(V[cx]) | (int(V[cx + 1]) << 8) | (int(V[cx + 2]) << 16) | (int(V[cx + 3]) << 24));
+				const __m128i u16 = _mm_sub_epi16(_mm_unpacklo_epi8(_mm_unpacklo_epi8(u4, u4), zero), off);
+				const __m128i v16 = _mm_sub_epi16(_mm_unpacklo_epi8(_mm_unpacklo_epi8(v4, v4), zero), off);
+				const __m128i c = _mm_subs_epu16(y16, sixteen);
+				const __m128i yv = mul8(c, k298);
+				const __m128i r16 = _mm_add_epi16(yv, mul8(v16, k409));
+				const __m128i g16 = _mm_sub_epi16(_mm_sub_epi16(yv, mul8(u16, k100)), mul8(v16, k208));
+				const __m128i b16 = _mm_add_epi16(yv, mul8(u16, k516));
+				const __m128i r8 = _mm_packus_epi16(r16, r16), g8 = _mm_packus_epi16(g16, g16), b8 = _mm_packus_epi16(b16, b16);
+				const __m128i rg = _mm_unpacklo_epi8(r8, g8), ba = _mm_unpacklo_epi8(b8, ff);
+				_mm_storeu_si128(reinterpret_cast<__m128i *>(row), _mm_unpacklo_epi16(rg, ba));
+				_mm_storeu_si128(reinterpret_cast<__m128i *>(row + 16), _mm_unpackhi_epi16(rg, ba));
+			}
+		}
+#endif
+		for (; x < w; x++, row += 4) {
 			const int u = nv12 ? U[(x / 2) * 2] : U[x / 2];
 			const int v = nv12 ? V[(x / 2) * 2 + 1] : V[x / 2];
 			const int c = std::max(0, int(Y[x]) - 16);
