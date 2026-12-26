@@ -103,6 +103,11 @@ public:
 	int apply_rest_states();
 	spike3_outputs &outputs() { return m_outputs; }
 
+	// What the board keeps across power cycles, its I2C EEPROMs (0x50 and 0x57), for the NVRAM block:
+	// [slave, u16][size, u32][bytes] each, little endian, as Spike 2's boards store theirs
+	std::vector<uint8_t> eeprom_nvram() const;
+	void set_eeprom_nvram(const uint8_t *data, size_t size);
+
 	// The netbridge image's CRC-32 as the bridge reports it: its .text, .rodata and .binary_info
 	// sections chained (0 when the image is not an ELF with them)
 	static uint32_t netbridge_crc(const std::vector<uint8_t> &elf);

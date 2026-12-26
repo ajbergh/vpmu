@@ -17,6 +17,10 @@ void s3_images(const char *directory);
 int s3_present(const char *set, const char *root);
 int s3_start(const char *set, const char *root, const uint8_t *nv, unsigned size, void (*log_line)(const char *));
 void s3_run(int microseconds);
+// The mains fails: the game's power-loss handler commits its settings, audits and high scores to its
+// NVRAM files. Runs at most max_ms of emulated time; 1 when the commit happened, 0 when not (or not
+// running). Call before s3_save()/s3_stop()
+int s3_power_down(int max_ms);
 void s3_stop(void);
 unsigned s3_save(uint8_t *dst, unsigned capacity);
 void s3_io(int (*read_switch)(int), uint8_t *sol, unsigned nsol, uint8_t *lamp, unsigned nlamp);

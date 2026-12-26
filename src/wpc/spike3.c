@@ -223,6 +223,9 @@ static MACHINE_INIT(spike3)
 static MACHINE_STOP(spike3)
 {
 	if (running) {
+		/* switched off like the machine: the game commits what it keeps in memory (settings, audits,
+		   high scores) to its NVRAM files when the power fails, and only then is the block complete */
+		s3_power_down(5000);
 		unsigned size = s3_save(NULL, 0);
 		UINT8 *data = size ? (UINT8 *)malloc(size) : NULL;
 		if (data && s3_save(data, size) == size) {
