@@ -36,6 +36,13 @@ readable filesystem. VPMU checks the card filename against the game and version.
 The equivalent command for a readable folder is
 `VPMU --build "C:\Games\acdc" --out "D:\PinMAME\roms"`.
 
+## Guided Setup in the Windows viewer
+
+Focus the game window. Left Shift moves up and Right Shift moves down.
+Use the number row for **0** (Select) and **7** (Back). To finish setup,
+highlight **Save & Exit** and press **0**. During play the Shift keys operate
+the flippers.
+
 ## Using extracted games
 
 1. Use your own complete extracted filesystem. For example, set `SPIKE3_IMAGES` to the directory
