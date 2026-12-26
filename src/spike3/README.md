@@ -60,10 +60,21 @@ owner's OTP key (never stored in this repository).
 `spike3boot --root <card> --game /games/transformers_mtmte_le/game --gl <ANGLE dir> --frames <dir> --frame-ms N`
 
 With **`--window`** instead of `--frames` the same run shows the LCD live in a 960x540 Win32 window (every
-frame read back as a 32-bit DIB and stretched into it; closing the window stops the run). Emulation runs at
-about a fifth of real time here, so the picture is slow - e.g. the AC/DC demo: `spike3boot --root acdc --game
-/games/ac_dc_remastered/game --gl <ANGLE dir> --rest --patch --window --seconds 75 --press
-0:10@19:250,0:8@20:250,1:16@22:800,1:16@23:800,1:16@24:800,1:16@25:800,1:11@28:800,...`.
+frame read back as a 32-bit DIB and stretched into it; closing the window stops the run). e.g. the AC/DC demo:
+`spike3boot --root acdc --game /games/ac_dc_remastered/game --gl <ANGLE dir> --rest --patch --window
+--seconds 75 --press 0:10@19:250,0:8@20:250,1:16@22:800,1:16@23:800,1:16@24:800,1:16@25:800,1:11@28:800,...`.
+
+**The SPI port's transfers take their wire time** (measured 2026-12-25): the CPU board's SPI service thread
+polls `/dev/spidev4.0` in a tight loop with an `SPI_IOC_MESSAGE` ioctl each turn (requests
+`0x40046b04` sets the clock, `0x40206b00` is the transfer); returning instantly let it run 3.5 M ioctls per
+emulated second - 125.3 M of the 125.7 M system calls in a 36 s run - each handled on the host, so the run
+went at 0.17x real time. `spike3_devices::ioctl_ns` now answers the transfer's duration (its bytes at the
+clock the game set, 1 MHz when it set none, plus 20 us of driver overhead) and `spike3_linux::sys_ioctl`
+makes the calling thread wait that long for the result (`block(... result_later ...)`), as the real driver's
+completion does: the thread sleeps while the others run. Measured: a 2 s run 8.5 s -> 4.0 s wall, syscalls
+3.97 M -> 25,847, SPI ioctls 2.5 M -> 2,948; a 34 s run with the game start 212.8 s (36 s) -> **40.0 s wall
+(0.85x real time)**, 442,315 syscalls, 51,240 SPI ioctls, same behaviour (Trough fired 11, flipper reflexes
+1 each).
 
 - **What the game needs.** `libgbm.so.1`, `libEGL.so.1` and `libGLESv2.so.2` are Mesa's on the card
   (`/usr/lib64`, with GPU drivers the machine has not): the host provides all three (`spike3_hle_gl*.cpp`, the

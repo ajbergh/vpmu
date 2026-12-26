@@ -16,8 +16,13 @@ constexpr int64_t E_FAULT = 14, E_IO = 5;
 int64_t spike3_machine::spi_ioctl(uint32_t req, uint64_t arg, std::string &note)
 {
 	(void)note;
-	if (req == 0x40016b01 || req == 0x40046b04) return 0; // SPI_IOC_WR_MODE, SPI_IOC_WR_MAX_SPEED_HZ
-	if (req != 0x40206b00) return 0;                       // SPI_IOC_MESSAGE(1)
+	if (req == 0x40016b01) return 0; // SPI_IOC_WR_MODE
+	if (req == 0x40046b04) { // SPI_IOC_WR_MAX_SPEED_HZ: the clock the transfers run at
+		uint32_t hz = 0;
+		if (arg && m_mem.get(arg, hz) && hz) m_spi_hz = hz;
+		return 0;
+	}
+	if (req != 0x40206b00) return 0; // SPI_IOC_MESSAGE(1)
 	uint8_t x[32];
 	if (!m_mem.read(arg, x, sizeof(x))) return -E_FAULT;
 	uint64_t tx, rx;
@@ -31,6 +36,22 @@ int64_t spike3_machine::spi_ioctl(uint32_t req, uint64_t arg, std::string &note)
 	if (span > 2) for (uint32_t i = 1; i < 8; i++) out[i - 1] = m_spi_idle[i];
 	if (!m_mem.write(rx, out, span)) return -E_FAULT;
 	m_spi_transfers++;
+	// the transfer's wire time (its bytes at the clock the game set, 1 MHz when it set none, and a
+	// little driver overhead): the calling thread waits for the result, as the real driver would
+	const uint32_t hz = m_spi_hz ? m_spi_hz : 1000000u;
+	m_spi_wait_ns = 20000ull + uint64_t(span) * 8ull * 1000000000ull / hz;
+	return 0;
+}
+
+// how long the CPU board's SPI port's transfer just made takes the calling thread
+uint64_t spike3_machine::ioctl_ns(const std::string &path, uint32_t req, uint64_t now_ns)
+{
+	(void)now_ns;
+	if (path == "/dev/spidev4.0" && req == 0x40206b00) {
+		const uint64_t wait = m_spi_wait_ns;
+		m_spi_wait_ns = 0;
+		return wait;
+	}
 	return 0;
 }
 

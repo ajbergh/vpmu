@@ -1687,7 +1687,15 @@ int64_t spike3_linux::sys_ioctl(int fd, uint64_t req, uint64_t arg, std::string 
 		}
 		if (f->title) {
 			const int64_t n = m_cfg.devices->ioctl(f->guest, r, arg, now_ns(), note);
-			if (n != -E_NOTTY) return n;
+			if (n != -E_NOTTY) {
+				// a device call that takes time (an SPI transfer's wire time): the thread waits for the
+				// result while the others run, and the result is its x0 on waking
+				if (n >= 0) {
+					const uint64_t wait = m_cfg.devices->ioctl_ns(f->guest, r, now_ns());
+					if (wait) { block(now_ns() + wait, false, n); return 0; }
+				}
+				return n;
+			}
 		}
 		if (r == 0x5409 || r == 0x540b || r == 0x5415 || r == 0x5416 || r == 0x5417 || r == 0x5418) { // TCSBRK, TCFLSH, TIOCM*
 			if (r == 0x5415) return m_mem.put<uint32_t>(arg, 0x002 | 0x004 | 0x100) ? 0 : -E_FAULT; // DTR, RTS, DSR
