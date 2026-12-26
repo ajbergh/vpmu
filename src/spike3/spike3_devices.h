@@ -59,6 +59,12 @@ public:
 		std::function<bool (const std::string &, std::vector<uint8_t> &)> read_guest_file;
 		std::function<std::vector<std::string> ()> list_game_files;
 		std::vector<board> boards;
+		// Profile facts (spike3_profiles.h): manual switches closed at rest besides the name rule,
+		// and drivers whose long CoilTrigger holds until the game's own 0x4D release
+		std::vector<uint16_t> rest_closed;
+		std::vector<std::pair<uint8_t, uint8_t>> game_held;
+		// The title folder and version for profile-driven inventory group corrections (spike3_profiles.h)
+		std::string folder, version;
 		uint32_t display_width = 1920, display_height = 1080;
 		spike3_gl::display_config display;   // the LCD: ANGLE's directory and where the frames go
 	};
@@ -101,6 +107,9 @@ public:
 	// Closes the switches that rest closed on the machine: the trough's ball positions (not "Trough
 	// Jam") and the flippers' end-of-stroke switches ("... EOS"); returns how many
 	int apply_rest_states();
+	// Closes only the profile's rest_closed_switch_ids (spike3_profiles.h), e.g. Pokemon's "Meowth Up";
+	// called when PinMAME first finds the inventory so the emulator's own rest state matches Kiki's
+	int apply_profile_rest_states();
 	spike3_outputs &outputs() { return m_outputs; }
 
 	// What the board keeps across power cycles, its I2C EEPROMs (0x50 and 0x57), for the NVRAM block:

@@ -63,12 +63,17 @@ A set is named as Spike 2's are: the title, the version's major and two-digit mi
    standalone harness simulates ball serve. Each set has its own VPMU NVRAM.
    Existing Kiki.Controller table scripts and saves require separate integration.
 
-The guest renders at 1920×1080. PinMAME receives a 1280×720 LCD and 44.1 kHz stereo.
+The guest renders at 1920ï¿½1080. PinMAME receives a 1280ï¿½720 LCD and 44.1 kHz stereo.
 For a standalone smoke test substitute the extracted root, game folder and ANGLE directory:
 
 ```powershell
-spike3boot --root $root --game /games/pokemon_le/game --gl $env:SPIKE3_ANGLE --seconds 40 --devices --serve --press '0:10@19:250,0:8@20:250,1:16@22:800,1:16@23:800,1:16@24:800,1:16@25:800,1:11@28:800'
+spike3boot --root $root --game /games/pokemon_le/game --version 0.87.0 --gl $env:SPIKE3_ANGLE --seconds 40 --devices --serve --press '0:10@19:250,0:8@20:250,1:16@22:800,1:16@23:800,1:16@24:800,1:16@25:800,1:11@28:800'
 ```
+
+`--version` gives the harness the release's Kiki profile facts: its version-specific boards, rest and
+held-driver lists, inventory topper group corrections and the firmware-record anchors GetVersion walks.
+`--patch --version` applies the release's verified profile patch table (without `--version`, patches apply
+only to a folder with one profiled release, such as `ac_dc_remastered`).
 
 ### NVRAM and the game's settings
 
@@ -91,12 +96,12 @@ its known executable digest. Append `--roms ROM_DIRECTORY` to register a link na
 Keep the original root in place. The command rejects unknown or ambiguous images and existing
 destinations. It does not validate the assets or convert raw cards.
 
-### Pokémon LE 0.87.0 in VPX 10.9
+### Pokï¿½mon LE 0.87.0 in VPX 10.9
 
 The local table conversion uses `pokemon_087h`, `VPMU.Controller` and the embedded Spike cabinet
 script. Its existing 10 ms LampTimer advances vpmTimer, provides a time fence 25 ms ahead of
 GameTime and drains changed outputs. Use physical mode (SolMask index 2 set to 2).
-On Pokémon LE the driver exposes board 10 DR6 and DR7 on custom outputs 65 and 66. Send
+On Pokï¿½mon LE the driver exposes board 10 DR6 and DR7 on custom outputs 65 and 66. Send
 those bytes to the table's servo 5 and 6 handlers. Outputs 5 and 6 remain the slingshots.
 
 The Windows test player reported 97 and 87 for the two servo positions. A cold test with
@@ -127,7 +132,7 @@ Pass the images folder as an optional third argument to exercise the plugin's pe
 | AC/DC Remastered 0.87.0 (`acdr_087h`) | Passed | 53.20 |
 | Transformers LE 1.00.0 (`tfmt_100h`) | Passed | 53.49 |
 | Fallout Pro 0.80.0 (`fallout_080`) | Passed | 87.21 |
-| Pokémon LE 0.87.0 (`pokemon_087h`) | Passed | 63.16 |
+| Pokï¿½mon LE 0.87.0 (`pokemon_087h`) | Passed | 63.16 |
 | Walking Dead Remastered LE 0.93.0 (`twdr_093h`) | Passed | 49.59 |
 
 The AC/DC and Transformers inventory dumps matched the previous 516 and 402 CSV lines
@@ -164,9 +169,11 @@ No other release should be inferred to work from an edition or folder name.
   distribution board's versions and image check (`0x18`/`0x17`), the line frequency and voltage, the backbox's
   brightness and LCD status, node enumeration. Everything for a node board is command `0x41`.
 - **Node boards (0x41)**: `[slot | 0x80 (| 0x40 scrambled)][inner length][inner command and bytes][reply length]`,
-  the inner bytes through a per-slot XOR stream. Answered so far: GetVersion (`0xfe`, the version read from the
-  title's own `.hex` image header), the switch poll (`0x11`, every switch open), status, probes and key fetches
-  (checked blocks of zeros), traffic control (`0xf0`). A board the title does not have times out as the bridge
+  the inner bytes through a per-slot XOR stream. Answered so far: GetVersion (`0xfe`, the version from the profile's
+  node-bus anchors walking the game's own loaded firmware record in its declared layout, then the `.hex` image header
+  and the profile's static firmware fallback), the switch poll (`0x11`, every switch open), status, probes and key
+  fetches (checked blocks of zeros; a profile-verified QR reader's `0xf9` page 0 puts its firmware major/minor in
+  response bytes 4/5), traffic control (`0xf0`). A board the title does not have times out as the bridge
   does (unread bytes 0x55, status bit 2).
 - **`/dev/spidev4.0`**: the cabinet's own inputs (channel 0), at rest.
 - **`/dev/i2c-10`**: the 32 KiB EEPROMs at 0x50 and 0x57, the amplifier's registers.
@@ -457,9 +464,12 @@ Kiki has this exact version (`AC_DC_REMASTERED/0.87.0`), so its profile gives th
 - **The factory-config patches** (`spike3_patches.*`, `spike3boot --patch`): Kiki's Spike 3 runtime applies
   its profile's patch table before the guest runs, in the default "emulated valid" mode: the factory-config
   query's call sites return valid (`MOV W0,#1`; the real config is the board's SPI chip / factory key file,
-  which an emulator lacks) and the video decoder's `get_format` BNE becomes a NOP. For AC/DC Remastered
-  0.87.0 that is Kiki's `acdc_patches` (six factory BL sites with their expected instruction words plus the
-  BNE at `0x6c4cb0`); ours checks each word and applies them (7 applied, 0 refused). The game start above
+  which an emulator lacks) and the video decoder's `get_format` BNE becomes a NOP. The tables now cover every
+  Kiki profile whose `runtime_patches_verified` is set (16 profiles, 112 sites: AC/DC Remastered, Fallout LE/Pro,
+  Pokemon LE/Pro, Star Wars LE, Walking Dead Remastered LE; Pokemon 0.83.0 and Transformers have no patch
+  profile). The PinMAME Spike 3 start applies them automatically, as Kiki's runtime does, and logs the report;
+  a site is applied only when its expected instruction word is there (measured 2026-12-26: AC/DC 0.87.0 and
+  Pokemon LE 0.87.0 7 applied, 0 refused; an unknown Walking Dead build refused all 7). The game start above
   does not depend on them (credit was the whole cause); the game behaves the same without.
 - **`spike3boot --diag`** prints AC/DC Remastered 0.87.0's start-readiness anchors from Kiki's
   `STARTUP_READINESS.md`: boot complete `0x45fd648`, node flags `0x4678af0` / state `0x4678b88` (they go
@@ -474,7 +484,8 @@ Kiki has this exact version (`AC_DC_REMASTERED/0.87.0`), so its profile gives th
   0x40 records: manual callout u16, master index u16). The method is Kiki's `build_inventory.py`'s: the master
   table's run of printable names; each class array as the record-aligned run that joins the most distinct class
   records on a physical board (group maps: switches 5/6/7/8/9/10 -> 0/1/8/9/10/11, lamps/drivers 1/3/5/6 ->
-  1, 7..10 -> 8..11); banks without a board (the QR reader's 16 status "switches", group 2) stay in the array
+  1, 7..10 -> 8..11, plus Kiki's title-specific topper corrections: Pokemon LE 0.83.0+ lamp group 10 is the
+  Magikarp topper bank at slot 12, Pokemon Pro groups 9/10 -> slots 12/13); banks without a board (the QR reader's 16 status "switches", group 2) stay in the array
   but not in the rows. **Measured 2026-12-25, against Kiki's builder on the same ELFs**: AC/DC Remastered
   0.87.0 â€” master 1089 records at `0x145b7e98`, switches 85 (`0x145b6540`), drivers 27 (`0x145ac5a8`), lamps 403
   (`0x145b2600`): all 403 lamps and 27 drivers identical (name, manual, node, pin), all 85 switches identical
@@ -528,6 +539,55 @@ Kiki has this exact version (`AC_DC_REMASTERED/0.87.0`), so its profile gives th
   the inventory reads once the program has started (taken at 0.5 s, before the first switch poll). A run
   **without `--gl`** on AC/DC stops at 1.5 s in `src/ShaderProgram.cpp`: with no ANGLE every GL name is 0 and
   the game's own assert fires - not a fault of the tables.
+
+### Kiki profile parity pass (2026-12-26)
+
+- **Known executables**: the set table now carries the exact Kiki profile hashes for Pokemon LE 0.84.0,
+  0.85.0 and 0.86.0 and Pokemon Pro 0.85.0 (Kiki profile headers and `protocol.md`); 12 of the 19 Kiki
+  releases are verified. Still unverified from Kiki: Pokemon LE 0.81.0-0.83.0, Star Wars LE 0.85.0,
+  Transformers MTMTE LE 0.86.0/0.87.0 and Walking Dead Remastered LE 0.91.0 (plus the unprofiled
+  `swars_098h` until its executable hash is sent).
+- **Boards per version** (`spike3_titles.*`): Kiki's populated node-bus slots; Star Wars LE 0.85.0 carries
+  its populated topper boards at slots 10 (LPC1112), 12/14 (WS2812 LPC1313) and 13 (topper servo LPC1112);
+  Pokemon LE 0.86.0+ uses the LPC1313 playfield boards even when the harness has no set-table large flag.
+  Kiki's optional node-bus packages (Pokemon Magikarp topper, Star Wars 0.97.0 topper) stay off by default,
+  as their profiles declare.
+- **Rest and held drivers** (`spike3_profiles.*`): Pokemon LE and Pokemon Pro close manual 60 "Meowth Up"
+  at rest in `apply_rest_states`; Pokemon LE's 8-DR-6 (Trap Door) and 9-DR-0 (Top Gate) long CoilTrigger fires
+  latch at the fire level until the game's own 0x4D CoilStop (Kiki's `game_held_driver_addresses`) instead of
+  auto-expiring. `spike3boot --rest` on Pokemon LE 0.87.0 now lists Meowth Up among the 11 rest switches, and
+  the PinMAME start closes the profile's rest switch when it first finds the inventory.
+- **Topper lamp banks** (`spike3_inventory.*`): Pokemon's special-topper matrix groups map to physical slot 12
+  (LE 0.83.0+) or 12/13 (Pro). Measured on Pokemon LE 0.87.0: 82 switches / 22 drivers / 380 lamps with lamps
+  by node 1:7, 8:70, 9:81, 12:222, matching Kiki's profile rows (previously the 222 topper lamps landed on
+  node 11).
+- **Firmware version echo** (`spike3_nodes.cpp`): `GetVersion` now walks the game's loaded firmware records
+  through the profile's `machine_nodebus_profile_t` anchors (node record key1 at +0x60, LPC chip vtable key2,
+  firmware list with +0x50 links) and reads the declared layout (IMAGE_HEADER with its bounded backwards magic
+  search, or LEGACY simple/buffer-tail) before falling back to the `.hex` header and the profile's
+  `firmware_v1/v2/v3/v0`. Measured on Pokemon LE 0.87.0: slots 1/4/8/... report 1.41.0 from the firmware
+  record. QR readers on profiles with `qr_f9_identity_verified` return their firmware major/minor in the 0xF9
+  page-0 identity bytes 4/5.
+- **Profile patches**: all verified profile tables are in `spike3_patches_data.inc`; PinMAME's `s3_start`
+  applies them automatically; `spike3boot --patch --version <ver>` applies the same table (an empty version
+  works only for a folder with one profiled release, such as AC/DC). `--version` also selects version-specific
+  boards, rest/hold facts and firmware-record anchors for the harness.
+- **Validation**: `vpmu_rombuild_tests` 187 passed (VPMU_TEST_BIG=0); `spike3_key.py` passed; `test_host.py`
+  passed for AC/DC Remastered 0.87.0 (frames 2880, pictures 422, saved 301299) and Pokemon LE 0.87.0 (frames
+  2880, pictures 432, saved 274520). `spike3boot --devices --patch --rest` also checked the AC/DC and Pokemon
+  inventories (85/27/403 and 82/22/380).
+
+### Not yet ported from Kiki (the next gaps)
+
+- Optional node-bus packages' identity/calibration/signing replies and topper WS2812 lamp grammar; the
+  Magikarp topper's letter aggregation.
+- Fallout LE/Pro's second 800x480 KMS CRTC / "Playfield LCD" (a second CRTC, GL readback surface and second
+  display in PinMAME; `spike3_drm` still models one CRTC and two mirrored connectors).
+- The qualified LED/driver models: `0x72` SetLEDMask, `0x14` SetNumLEDsInput, `0x42` servo strobe, `0x45`
+  CoilShiftData, `0x46` CoilSetMask, motor-pair `0x50` and the bridge's WS2812 light strips (`0x29`/`0x2a`/
+  `0x2b`/`0x2c`/`0x2f`).
+- QR reader `0xf2` subcommands and the local IC/connected-registration service.
+- Full servo/motor mech models beyond Pokemon LE's custom servo outputs 65/66.
 
 ## Remaining work
 

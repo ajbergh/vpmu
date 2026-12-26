@@ -47,5 +47,7 @@ struct spike3_inventory
 };
 
 // Finds the tables in the program image [image_base, image_end) of `mem` (its data, as the game has
-// built it by the time this is called)
-spike3_inventory spike3_find_inventory(spike3_memory &mem, uint64_t image_base, uint64_t image_end);
+// built it by the time this is called). `folder`/`version` select a title's matrix-group corrections
+// for the special topper's banks (spike3_profiles.h: Pokemon Magikarp topper).
+spike3_inventory spike3_find_inventory(spike3_memory &mem, uint64_t image_base, uint64_t image_end,
+	const std::string &folder = "", const std::string &version = "");

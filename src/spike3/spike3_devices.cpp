@@ -86,6 +86,7 @@ void spike3_machine::start(const config &cfg)
 	m_small.start(cfg.log);
 	m_video_libs.start(cfg.log, cfg.read_guest_file, &m_video_frames);
 	m_outputs.start(cfg.log);
+	m_outputs.set_game_held(cfg.game_held);
 
 	// the netbridge's image: its CRC and version, as the bridge reports them
 	std::vector<uint8_t> elf, text;
@@ -220,12 +221,12 @@ void spike3_machine::set_switch(uint8_t slot, uint8_t input, bool closed, uint64
 
 spike3_inventory spike3_machine::find_devices(uint64_t image_end)
 {
-	return spike3_find_inventory(m_mem, spike3_memory::PROGRAM_BASE, image_end);
+	return spike3_find_inventory(m_mem, spike3_memory::PROGRAM_BASE, image_end, m_cfg.folder, m_cfg.version);
 }
 
 void spike3_machine::load_inventory(uint64_t image_end)
 {
-	m_inventory = spike3_find_inventory(m_mem, spike3_memory::PROGRAM_BASE, image_end);
+	m_inventory = spike3_find_inventory(m_mem, spike3_memory::PROGRAM_BASE, image_end, m_cfg.folder, m_cfg.version);
 }
 
 bool spike3_machine::set_switch_number(uint16_t manual_id, bool closed)
@@ -247,8 +248,15 @@ int spike3_machine::apply_rest_states()
 	};
 	int n = 0;
 	std::string names;
+	std::set<std::pair<int, int>> closed;
+	auto close = [&](const spike3_device_row &d) {
+		if (d.node < 0 || d.node > 15) return;
+		if (!closed.insert({ d.node, d.bit }).second) return;
+		set_switch(uint8_t(d.node), uint8_t(d.bit), true);
+		names += (names.empty() ? "" : ", ") + d.name;
+		n++;
+	};
 	for (const spike3_device_row &d : m_inventory.switches) {
-		if (d.node < 0 || d.node > 15) continue;
 		const std::string name = lower(d.name);
 		const bool eos = name.find("eos") != std::string::npos;
 		const bool captive = name.find("captive") != std::string::npos && name.find("target") == std::string::npos;
@@ -256,11 +264,28 @@ int spike3_machine::apply_rest_states()
 		if (name.find("trough") != std::string::npos && name.find("jam") == std::string::npos)
 			for (char c : name) if (c >= '0' && c <= '9') trough = true;
 		if (!eos && !captive && !trough) continue;
-		set_switch(uint8_t(d.node), uint8_t(d.bit), true);
-		names += (names.empty() ? "" : ", ") + d.name;
-		n++;
+		close(d);
+	}
+	// Kiki's profile rest_closed_switch_ids (spike3_profiles.h): e.g. Pokemon's "Meowth Up" manual 60
+	for (uint16_t manual_id : m_cfg.rest_closed) {
+		if (const spike3_device_row *d = m_inventory.find_switch(manual_id)) close(*d);
 	}
 	if (n) log("devices: " + std::to_string(n) + " switches rest closed: " + names);
+	return n;
+}
+
+int spike3_machine::apply_profile_rest_states()
+{
+	int n = 0;
+	std::string names;
+	for (uint16_t manual_id : m_cfg.rest_closed) {
+		const spike3_device_row *d = m_inventory.find_switch(manual_id);
+		if (!d || d->node < 0 || d->node > 15) continue;
+		set_switch(uint8_t(d->node), uint8_t(d->bit), true);
+		names += (names.empty() ? "" : ", ") + d->name;
+		n++;
+	}
+	if (n) log("devices: " + std::to_string(n) + " profile switches rest closed: " + names);
 	return n;
 }
 

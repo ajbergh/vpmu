@@ -4,6 +4,7 @@
 
 #include "spike3_inventory.h"
 #include "spike3_memory.h"
+#include "spike3_profiles.h"
 
 #include <algorithm>
 #include <map>
@@ -33,19 +34,24 @@ int switch_node(int group)
 	return -1;
 }
 
-int lamp_driver_node(int group)
+int lamp_driver_node(int group, const std::string &folder, const std::string &version)
 {
+	int node;
 	switch (group) {
-	case 1: case 3: case 5: case 6: return 1; // cabinet / coin door
-	case 7: return 8;
-	case 8: return 9;
-	case 9: return 10;
-	case 10: return 11;
+	case 1: case 3: case 5: case 6: node = 1; break; // cabinet / coin door
+	case 7: node = 8; break;
+	case 8: node = 9; break;
+	case 9: node = 10; break;
+	case 10: node = 11; break;
 	default: return -1;
 	}
+	return spike3_profiles::topper_group_node(folder, version, group, node);
 }
 
-int node_of(int cls, int group) { return cls == 1 ? switch_node(group) : lamp_driver_node(group); }
+int node_of(int cls, int group, const std::string &folder, const std::string &version)
+{
+	return cls == 1 ? switch_node(group) : lamp_driver_node(group, folder, version);
+}
 
 // Device names are UTF-8 (typographic apostrophes in some titles); control bytes are not names
 bool is_printable_name(const std::string &s)
@@ -165,13 +171,14 @@ struct array_hit
 // in Pokemon LE 0.87.0 looks like thousands of device records. Rewalking
 // from each candidate used to take over 30 seconds before the first poll.
 void score_run(const master_table &m, int cls, const class_layout &layout, uint64_t start,
-	const std::vector<uint16_t> &manual, const std::vector<uint16_t> &mi, array_hit &best)
+	const std::vector<uint16_t> &manual, const std::vector<uint16_t> &mi, array_hit &best,
+	const std::string &folder, const std::string &version)
 {
 	std::set<uint16_t> distinct, callouts;
 	int on_node = 0, nonzero = 0;
 	size_t end = mi.size(), first = end, last = end;
 	for (size_t i = end; i-- > 0;) {
-		if (node_of(cls, m.group[mi[i]]) >= 0) {
+		if (node_of(cls, m.group[mi[i]], folder, version) >= 0) {
 			if (manual[i] > CALLOUT_MAX) {
 				end = i;
 				distinct.clear();
@@ -206,7 +213,8 @@ void score_run(const master_table &m, int cls, const class_layout &layout, uint6
 // The class's object array: the record-aligned run of its stride that joins the most distinct class
 // records (every record whose master-index field holds a valid index of the class is a candidate
 // start)
-bool detect_class(const reader &r, spike3_memory &mem, const master_table &m, int cls, uint64_t image_base, uint64_t image_end, array_hit &best)
+bool detect_class(const reader &r, spike3_memory &mem, const master_table &m, int cls, uint64_t image_base, uint64_t image_end, array_hit &best,
+	const std::string &folder, const std::string &version)
 {
 	const class_layout L = layout_of(cls);
 	// Pages and offsets are already visited in ascending order. Reject runs shorter
@@ -242,14 +250,15 @@ bool detect_class(const reader &r, spike3_memory &mem, const master_table &m, in
 			p += L.stride;
 		}
 		until = p;
-		score_run(m, cls, L, s, manual, mi, best);
+		score_run(m, cls, L, s, manual, mi, best, folder, version);
 	}
 	return best.records != 0;
 }
 
 } // anonymous namespace
 
-spike3_inventory spike3_find_inventory(spike3_memory &mem, uint64_t image_base, uint64_t image_end)
+spike3_inventory spike3_find_inventory(spike3_memory &mem, uint64_t image_base, uint64_t image_end,
+	const std::string &folder, const std::string &version)
 {
 	spike3_inventory inv;
 	reader r{ mem };
@@ -264,7 +273,7 @@ spike3_inventory spike3_find_inventory(spike3_memory &mem, uint64_t image_base, 
 	for (uint32_t i = 0; i < m.count; i++) if (m.cls[i] == 1) sw_ordinal[i] = ++ord;
 	for (int cls = 3; cls >= 1; cls--) {
 		array_hit hit;
-		if (!detect_class(r, mem, m, cls, image_base, image_end, hit)) continue;
+		if (!detect_class(r, mem, m, cls, image_base, image_end, hit, folder, version)) continue;
 		inv.class_base[cls] = hit.base;
 		inv.class_count[cls] = hit.manual.size();
 		for (size_t k = 0; k < hit.manual.size(); k++) {
@@ -276,7 +285,7 @@ spike3_inventory spike3_find_inventory(spike3_memory &mem, uint64_t image_base, 
 			row.group = m.group[idx];
 			row.pos = m.pos[idx];
 			row.type = m.type[idx];
-			row.node = node_of(cls, row.group);
+			row.node = node_of(cls, row.group, folder, version);
 			row.bit = row.pos; // a switch's position is its input number K; a lamp/driver's is its place
 			row.sw_id = cls == 1 ? sw_ordinal[idx] : 0;
 			r.name_at(m.base + uint64_t(idx) * MASTER_STRIDE, row.name, row.upper);

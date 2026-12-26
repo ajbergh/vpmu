@@ -9,6 +9,7 @@
 // bits 2 and 3 must be clear.
 
 #include "spike3_devices.h"
+#include "spike3_profiles.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -26,12 +27,137 @@ const spike3_machine::board *spike3_machine::board_at(uint8_t slot) const
 	return nullptr;
 }
 
-// A board's firmware version: that of the .hex image the game holds for its kind and chip. The file's own
-// header, its first type-06 record, carries it, scrambled as on Spike 2's boards
+namespace {
+
+bool read_u32(spike3_memory &mem, uint64_t va, uint32_t &out) { return mem.get(va, out); }
+bool read_u64(spike3_memory &mem, uint64_t va, uint64_t &out) { return mem.get(va, out); }
+bool read_bytes(spike3_memory &mem, uint64_t va, uint8_t *dst, size_t n) { return mem.read(va, dst, n); }
+
+// The version fields of one loaded firmware record, as Kiki's spike3_node_channel.c reads them from
+// the profile's declared layout. r is {v1, v2, v3, v0}: GetVersion's major, minor, patch and family.
+bool record_version(spike3_memory &mem, const spike3_profiles::nodebus_profile &nb, uint64_t cur,
+	std::array<uint8_t, 4> &r)
+{
+	if (nb.image_header) {
+		uint32_t valid = 0, size = 0, load = 0;
+		uint64_t buffer = 0, simple = 0;
+		if (!read_u32(mem, cur + 0x38u, valid) || valid != 1 ||
+			!read_u32(mem, cur + 0x40u, size) || !read_u32(mem, cur + 0x3cu, load) ||
+			!read_u64(mem, cur + 0x20u, buffer) || !buffer ||
+			!read_u64(mem, cur + 0x28u, simple) ||
+			size > 16u * 1024u * 1024u || buffer > UINT64_MAX - size) return false;
+		bool got = false;
+		if (size >= 0x2cu) {
+			uint32_t start = 0, adjustment = 0, length = 0;
+			if (read_u32(mem, buffer + 0x20u, start) && read_u32(mem, buffer + 0x24u, adjustment) &&
+				read_u32(mem, buffer + 0x28u, length)) {
+				uint32_t offset = uint32_t(start + length - adjustment - load);
+				if (!(offset & 3u) && offset <= size - 4u) {
+					for (;;) {
+						uint32_t magic = 0;
+						if (!read_u32(mem, buffer + offset, magic)) break;
+						if (magic == 0xd31b4ac8u) {
+							uint8_t version[3];
+							if (size - offset >= 15u && read_bytes(mem, buffer + offset + 12u, version, sizeof(version))) {
+								r = { version[0], version[1], version[2], 0 };
+								got = true;
+							}
+							break;
+						}
+						if (!offset) break;
+						offset -= 4u;
+					}
+				}
+			}
+		}
+		if (!got && simple) {
+			uint8_t version[11];
+			if (read_bytes(mem, cur + 0x14u, version, sizeof(version))) {
+				r = { version[0], version[2], version[4], version[10] };
+				got = true;
+			}
+		}
+		if (!got && size >= 12u) {
+			uint8_t version[4];
+			if (read_bytes(mem, buffer + 8u, version, sizeof(version))) {
+				r = { version[1], version[2], version[3], version[0] }; // v0=version[0] .. v3=version[3]
+				got = true;
+			}
+		}
+		return got;
+	}
+	// LEGACY: simple record (+0x14, 11 bytes), else buffer+offset tail (+8, 4 bytes: v0,v1,v2,v3)
+	uint64_t simple = 0;
+	if (!read_u64(mem, cur + 0x28u, simple)) return false;
+	if (simple) {
+		uint8_t version[11];
+		if (!read_bytes(mem, cur + 0x14u, version, sizeof(version))) return false;
+		r = { version[0], version[2], version[4], version[10] };
+		return true;
+	}
+	uint64_t buffer = 0;
+	uint32_t offset = 0;
+	if (!read_u64(mem, cur + 0x20u, buffer) || !buffer || !read_u32(mem, cur + 0x3cu, offset)) return false;
+	uint8_t tail[4];
+	if (!read_bytes(mem, buffer + uint64_t(offset) + 8u, tail, sizeof(tail))) return false;
+	r = { tail[1], tail[2], tail[3], tail[0] };
+	return true;
+}
+
+// Kiki's nodebus_version_for_slot record walk: node record key1, chip vtable key2, firmware list
+bool runtime_firmware_version(spike3_memory &mem, const spike3_machine::board &b,
+	const spike3_profiles::nodebus_profile &nb, std::array<uint8_t, 4> &r)
+{
+	if (!nb.node_record_base || !nb.node_record_stride || !nb.firmware_list_head || !nb.chip_vtable) return false;
+	const uint64_t base = spike3_memory::PROGRAM_BASE;
+	uint32_t key1 = 0;
+	if (!read_u32(mem, base + nb.node_record_base + uint64_t(b.slot) * nb.node_record_stride + 0x60u, key1) || !key1)
+		return false;
+	uint32_t key2 = 0;
+	bool chip_found = false;
+	for (uint32_t i = 0; i < nb.chip_vtable_count; i++) {
+		const uint64_t entry = base + nb.chip_vtable + uint64_t(i) * nb.chip_vtable_stride;
+		uint32_t chip = 0;
+		if (!read_u32(mem, entry + nb.chip_id_off, chip)) break;
+		if (chip != b.chip) continue;
+		if (read_u32(mem, entry + nb.chip_key2_off, key2)) chip_found = true;
+		break;
+	}
+	uint64_t head = 0;
+	if (!chip_found || !read_u64(mem, base + nb.firmware_list_head, head) || !head) return false;
+	uint64_t cur = head;
+	for (int guard = 0; cur && guard < 4096; guard++) {
+		uint32_t rk1 = 0, rk2 = 0;
+		if (!read_u32(mem, cur, rk1) || !read_u32(mem, cur + 4u, rk2)) return false;
+		if (rk1 == key1 && rk2 == key2) return record_version(mem, nb, cur, r);
+		uint64_t next = 0;
+		if (!read_u64(mem, cur + 0x50u, next)) return false;
+		cur = next;
+	}
+	return false;
+}
+
+} // anonymous namespace
+
+// A board's firmware version. Kiki's nodebus_version_for_slot walks the game's own loaded firmware
+// record using the profile's node-record anchors and layout (IMAGE_HEADER or LEGACY); when that
+// does not answer, the .hex image's own header is read, then the profile's static firmware_v1/v2/v3/v0.
 bool spike3_machine::version_of(const board &b, uint8_t v[4])
 {
 	const auto cached = m_versions.find(b.slot);
 	if (cached != m_versions.end()) { std::memcpy(v, cached->second.data(), 4); return true; }
+	const spike3_profiles::nodebus_profile *nb = spike3_profiles::nodebus_for_set(m_cfg.folder, m_cfg.version);
+	auto remember = [&](const std::array<uint8_t, 4> &r, const std::string &how) {
+		m_versions[b.slot] = r;
+		std::memcpy(v, r.data(), 4);
+		log("bridge: slot " + std::to_string(b.slot) + " " + how + ", version " + std::to_string(r[0]) + "." +
+			std::to_string(r[1]) + "." + std::to_string(r[2]));
+		return true;
+	};
+	if (nb) {
+		std::array<uint8_t, 4> r = {};
+		if (runtime_firmware_version(m_mem, b, *nb, r)) return remember(r, "firmware record");
+	}
 	const std::vector<std::string> files = m_cfg.list_game_files ? m_cfg.list_game_files() : std::vector<std::string>();
 	const std::string prefix = b.firmware + "-" + b.chip_token + "-";
 	for (const std::string &f : files) {
@@ -50,6 +176,11 @@ bool spike3_machine::version_of(const board &b, uint8_t v[4])
 			log("bridge: slot " + std::to_string(b.slot) + " runs " + f + ", version " + std::to_string(r[0]) + "." + std::to_string(r[1]) + "." + std::to_string(r[2]));
 			return true;
 		}
+	}
+	if (nb) {
+		const std::array<uint8_t, 4> r = { nb->firmware_version[0], nb->firmware_version[1],
+			nb->firmware_version[2], nb->firmware_version[3] };
+		return remember(r, "profile static fallback");
 	}
 	return false;
 }
@@ -154,7 +285,16 @@ void spike3_machine::node_frame(const std::vector<uint8_t> &f, uint64_t now_ns)
 		m_node_frames[slot] = 0;
 		node_reply(id, out);
 		return;
-	case 0xfa: case 0xfc: case 0xfd: case 0xf9: case 0xf2: // probes and key fetches: a checked block
+	case 0xf9: // key fetch: a checked block; a profile-verified QR reader page 0 reports its version
+		if (b->qr && inner_len >= 3 && inner[1] == 0 && hint >= 8 &&
+			spike3_profiles::qr_f9_identity_verified(m_cfg.folder, m_cfg.version)) {
+			uint8_t v[4] = { 1, 33, 0, 0 };
+			version_of(*b, v);
+			out[4] = v[0]; out[5] = v[1];
+		}
+		node_reply(id, out);
+		return;
+	case 0xfa: case 0xfc: case 0xfd: case 0xf2: // probes and key fetches: a checked block
 		node_reply(id, out);
 		return;
 	default:

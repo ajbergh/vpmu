@@ -17,7 +17,11 @@
 namespace spike3_titles {
 
 // The node boards of the title whose folder under /games is `folder` ("ac_dc_remastered", ...); empty
-// when the title is not known here
-std::vector<spike3_machine::board> boards_for(const std::string &folder, bool newer_playfield = false);
+// when the title is not known here. `version` ("0.85.0", ...) selects a version's boards (Star Wars LE
+// 0.85.0 carries its populated topper boards at slots 10/12/13/14; Pokemon LE 0.86.0+ uses LPC1313
+// playfield boards). Kiki's optional nodebus slots (Pokemon Magikarp topper, Star Wars 0.97.0 topper) are
+// disabled by default in the profiles too, so they are not boarded here.
+std::vector<spike3_machine::board> boards_for(const std::string &folder, bool newer_playfield = false,
+	const std::string &version = "");
 
 } // namespace spike3_titles
