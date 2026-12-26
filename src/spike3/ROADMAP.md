@@ -6,6 +6,9 @@ motor numbers, the LCD, sound, video clips and NVRAM.
 
 Work stays on the branch `spike3-support`, one logical commit per step. `PROMPTS.md` has a prompt for each phase.
 
+The [current setup and remaining work](README.md) supersede the initial status below.
+The plugin now has an experimental driver for extracted images, a set registry and cabinet script.
+
 ## Status at the start of this roadmap
 
 Done (see `README.md` in this directory for the measurements):
