@@ -18,10 +18,22 @@ The builder checks the executable against the known SHA-256 values in the set li
 It creates a directory junction on Windows or a symbolic link elsewhere. Keep the
 source in place. Existing sets are preserved.
 
-If you select a Stern `.sdcard-secure.raw.zip` or `.sdcard-secure.raw` first, use
-**Choose extracted folder...** to pair it with the readable filesystem. VPMU checks
-the card filename against the detected game and version. It cannot extract an encrypted
-card on its own. The equivalent command for a readable folder is
+On Windows, select a Stern `.sdcard-secure.raw.zip` or `.sdcard-secure.raw` and click
+**Build** to enter your own encryption key as hexadecimal bytes. The masked dialog
+passes it to the configured local extractor via standard input. The CLI accepts
+`--key-file -` for a line of hexadecimal input. VPMU keeps extracted games under
+`%LOCALAPPDATA%\VPMU\images`. Allow space there for the expanded card and the game.
+A retry reuses the temporary card until the build finishes or stops.
+
+This option requires Python 3.11 or newer with `cryptography` and a trusted local
+Kiki `spk-extract` installation. In `%LOCALAPPDATA%\VPMU\spike3-tools.txt`, put
+the absolute path to `python.exe` on line one and the absolute directory containing
+`spike_extract.py` and `spike_extract_win.py` on line two, in UTF-8 without quotes.
+This file contains paths only. The extractor is not bundled with VPMU.
+
+Alternatively, use **Choose extracted folder...** to pair the card with an existing
+readable filesystem. VPMU checks the card filename against the game and version.
+The equivalent command for a readable folder is
 `VPMU --build "C:\Games\acdc" --out "D:\PinMAME\roms"`.
 
 ## Using extracted games
