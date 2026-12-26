@@ -604,6 +604,9 @@ MSGPI_EXPORT void MSGPIAPI VPMUPluginLoad(const uint32_t sessionId, const MsgPlu
       VPXPluginAPI* vpxApi = nullptr;
       msgApi->BroadcastMsg(endpointId, getVpxApiMsgId, &vpxApi);
 
+      // A table may have an extracted Spike 3 card alongside it. Keep VPMU
+      // saves on the configured NVRAM path. Never import another host's state.
+      PinmameSetSpike3Images(nullptr);
       // Prioritize a pinmame folder along the table
       if (vpxApi != nullptr)
       {
@@ -612,6 +615,9 @@ MSGPI_EXPORT void MSGPIAPI VPMUPluginLoad(const uint32_t sessionId, const MsgPlu
          const std::filesystem::path tablePath = PluginStrings::PathFromNative(tableInfo.path);
          if (!tablePath.empty())
          {
+            const auto images = find_case_insensitive_directory_path(tablePath.parent_path() / "kiki"sv / "images"sv);
+            if (!images.empty())
+               PinmameSetSpike3Images(PluginStrings::PathToNative(images).c_str());
             pinmamePath = find_case_insensitive_directory_path(tablePath.parent_path() / "pinmame"sv / "roms"sv);
             if (!pinmamePath.empty())
                pinmamePath = pinmamePath.parent_path();

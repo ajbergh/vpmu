@@ -3630,6 +3630,12 @@ DRIVER(swep1,040)       //          06/99   Pinball 2000: Star Wars Episode I (0
 
 #endif /* PINMAME_VPMU */
 
+#if HAS_SPIKE3
+#define S3_SET(id, title, stem, folder, version, hash, large) DRIVERNV(id)
+#include "../spike3/spike3_sets.inc"
+#undef S3_SET
+#endif
+
 #if HAS_SPIKE2
 DRIVER(aero,115h)       //Spike 2:  2017    Aerosmith (Limited Edition 1.15.0)
 DRIVER(aero,116h)       //          2017    Aerosmith (Limited Edition 1.16.0)

@@ -1249,6 +1249,29 @@ static int StartGame(const int gameNum)
  * PinmameGetGame
  ******************************************************/
 
+#if HAS_SPIKE3
+extern "C" void construct_spike3(struct InternalMachineDriver *);
+extern "C" void s3_images(const char *directory);
+extern "C" int spike3_available(const char *name);
+#endif
+
+PINMAMEAPI void PinmameSetSpike3Images(const char *directory)
+{
+#if HAS_SPIKE3
+	if (!_isRunning) s3_images(directory);
+#else
+	(void)directory;
+#endif
+}
+
+static bool gameInstalled(int index)
+{
+#if HAS_SPIKE3
+	if (drivers[index]->drv == construct_spike3) return spike3_available(drivers[index]->name) != 0;
+#endif
+	return RomsetMissing(index) == 0;
+}
+
 PINMAMEAPI PINMAME_STATUS PinmameGetGame(const char* const p_name, PinmameGameCallback callback, void* const p_userData)
 {
 	if (!_p_Config)
@@ -1269,7 +1292,7 @@ PINMAMEAPI PINMAME_STATUS PinmameGetGame(const char* const p_name, PinmameGameCa
 	game.year = drivers[gameNum]->year;
 	game.manufacturer = drivers[gameNum]->manufacturer;
 	game.flags = drivers[gameNum]->flags;
-	game.found = RomsetMissing(gameNum) == 0;
+	game.found = gameInstalled(gameNum);
 
 	if (callback)
 		(*callback)(&game, p_userData);
@@ -1321,7 +1344,7 @@ PINMAMEAPI PINMAME_STATUS PinmameGetGames(PinmameGameCallback callback, void* co
 		game.year = drivers[gameNum]->year;
 		game.manufacturer = drivers[gameNum]->manufacturer;
 		game.flags = drivers[gameNum]->flags;
-		game.found = RomsetMissing(gameNum) == 0;
+		game.found = gameInstalled(gameNum);
 
 		if (callback)
 			(*callback)(&game, p_userData);
@@ -1484,6 +1507,10 @@ PINMAMEAPI int PinmameIsGameRomsetAvailable(const char* const p_name)
 		return 0;
 
 	const struct GameDriver* const gamedrv = drivers[gameNum];
+
+#if HAS_SPIKE3
+	if (gamedrv->drv == construct_spike3) return spike3_available(gamedrv->name);
+#endif
 
 	if (!mame_faccess(gamedrv->name, FILETYPE_ROM))
 	{
@@ -2783,8 +2810,8 @@ static void SetupMsgApiGameStates()
       {
          // 33, SAM, SPIKE 1, Spike 2: fake GameOn solenoid for fast flip (SPIKE 1, Spike 2: the flippers' reflexes, their rules, on on the node boards)
          // Note: core_getSol returns it replicated 4 times for 33..36 while core_getAllSol only returns it as 33 (34..36 are unused)
-         if (core_gameData->gen & (GEN_SAM | GEN_SPIKE1 | GEN_SPIKE2 | GEN_SPOOKY | GEN_PROC | GEN_PB))
-            addPhysSol(fmtString("%s Fake GameOn", (core_gameData->gen & GEN_SAM) ? "SAM" : (core_gameData->gen & GEN_SPIKE1) ? "SPIKE 1" : (core_gameData->gen & GEN_SPOOKY) ? "Spooky" : (core_gameData->gen & GEN_PROC) ? "P-ROC" : (core_gameData->gen & GEN_PB) ? "Pinball Brothers" : "Spike 2"), nullptr, nullptr, 33, GetSolenoid2State, GetSolenoid2VPMState, 0x00000010, 32);
+         if (core_gameData->gen & (GEN_SAM | GEN_SPIKE1 | GEN_SPIKE2 | GEN_SPIKE3 | GEN_SPOOKY | GEN_PROC | GEN_PB))
+            addPhysSol(fmtString("%s Fake GameOn", (core_gameData->gen & GEN_SAM) ? "SAM" : (core_gameData->gen & GEN_SPIKE1) ? "SPIKE 1" : (core_gameData->gen & GEN_SPOOKY) ? "Spooky" : (core_gameData->gen & GEN_PROC) ? "P-ROC" : (core_gameData->gen & GEN_PB) ? "Pinball Brothers" : (core_gameData->gen & GEN_SPIKE3) ? "Spike 3" : "Spike 2"), nullptr, nullptr, 33, GetSolenoid2State, GetSolenoid2VPMState, 0x00000010, 32);
          // 33..36: Whitestar various extension boards (stored in 0x00F0 of solenoids2, which is upper flipper for other hardwares)
          else if (core_gameData->gen & GEN_ALLWS)
          {
