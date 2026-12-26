@@ -83,8 +83,8 @@ def test_card_release(executable):
         assert run.returncode == 0, output
         assert b"extractor: rootfs and games written" in output, output
         assert hashlib.sha256(game).hexdigest().encode() in output, output
-        assert b"Linked SPIKE 3 swars_098h" in output, output
-        assert (out / "swars_098h").exists()
+        assert b"Built SPIKE 3 swars_098h ROM set" in output, output
+        assert (out / "swars_098h.zip").exists()
         assert not list((home / "images").glob("*.tmp"))
         unknown = root / "star_wars_2025_le-0_99_0_spike3.Release.64G.sdcard-secure.raw.zip"
         unknown.touch()

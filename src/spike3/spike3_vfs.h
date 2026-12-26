@@ -30,6 +30,7 @@ public:
 	{
 		const uint8_t *data = nullptr;
 		size_t size = 0;
+		const uint8_t *(*resolve)(const uint8_t *) = nullptr; // a zip entry's local header -> its bytes
 		std::string host_path;
 		std::shared_ptr<std::vector<uint8_t>> written;
 	};
@@ -37,7 +38,8 @@ public:
 	// The base. Paths are absolute guest paths; memory added with add_file() stays the caller's
 	// and must outlive the filesystem
 	void set_root(const std::string &host_dir) { m_root = host_dir; }
-	void add_file(const std::string &path, const uint8_t *data, size_t size);
+	void add_file(const std::string &path, const uint8_t *data, size_t size,
+		const uint8_t *(*resolve)(const uint8_t *) = nullptr);
 	void add_directory(const std::string &path) { m_base_dirs.insert(path); }
 
 	type lookup(const std::string &path, uint64_t *size = nullptr) const;
@@ -59,8 +61,9 @@ public:
 	bool written_empty() const { return m_written.empty() && m_dirs.empty() && m_removed.empty(); }
 
 private:
+	struct base_file { const uint8_t *data = nullptr; size_t size = 0; const uint8_t *(*resolve)(const uint8_t *) = nullptr; };
 	std::string m_root;
-	std::map<std::string, std::pair<const uint8_t *, size_t>> m_base;
+	std::map<std::string, base_file> m_base;
 	std::set<std::string> m_base_dirs;   // empty base directories
 	std::map<std::string, std::shared_ptr<std::vector<uint8_t>>> m_written;
 	std::set<std::string> m_dirs;     // directories the game made

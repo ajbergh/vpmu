@@ -236,9 +236,8 @@ private:
 	std::string guest_absolute(const std::string &path) const;
 	std::string at_path(int64_t dirfd, const std::string &path) const;
 	bool read_whole(const std::string &guest, std::vector<uint8_t> &out) const;
-	// m_vfs.open(), with a set file's bytes found (memory_file::resolve); false when they cannot be
+	// m_vfs.open(), with a set file's bytes found (source::resolve); false when they cannot be
 	bool open_file(const std::string &guest, spike3_vfs::source &src) const;
-	std::map<std::string, const uint8_t *(*)(const uint8_t *)> m_resolve;
 	int alloc_fd(std::shared_ptr<file> f, int lowest = 0);
 	std::shared_ptr<file> get_fd(int fd) const;
 	bool readable_now(int fd) const;

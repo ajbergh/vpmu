@@ -33,9 +33,10 @@ std::string utf8(const fs::path &p)
 
 } // anonymous namespace
 
-void spike3_vfs::add_file(const std::string &path, const uint8_t *data, size_t size)
+void spike3_vfs::add_file(const std::string &path, const uint8_t *data, size_t size,
+	const uint8_t *(*resolve)(const uint8_t *))
 {
-	m_base[path] = { data, size };
+	m_base[path] = base_file{ data, size, resolve };
 }
 
 bool spike3_vfs::removed(const std::string &path) const
@@ -52,7 +53,7 @@ spike3_vfs::type spike3_vfs::base_lookup(const std::string &path, uint64_t *size
 	if (path == "/" || m_base_dirs.count(path)) return type::directory;
 	auto it = m_base.lower_bound(path);
 	if (it != m_base.end() && it->first == path) {
-		if (size) *size = it->second.second;
+		if (size) *size = it->second.size;
 		return type::file;
 	}
 	if (it != m_base.end() && it->first.compare(0, path.size() + 1, path + "/") == 0) return type::directory;
@@ -112,7 +113,7 @@ bool spike3_vfs::open(const std::string &path, source &out) const
 	if (w != m_written.end()) { out.written = w->second; out.size = w->second->size(); return true; }
 	if (m_dirs.count(path) || removed(path)) return false;
 	auto b = m_base.find(path);
-	if (b != m_base.end()) { out.data = b->second.first; out.size = b->second.second; return true; }
+	if (b != m_base.end()) { out.data = b->second.data; out.size = b->second.size; out.resolve = b->second.resolve; return true; }
 	uint64_t size = 0;
 	if (m_root.empty() || base_lookup(path, &size) != type::file) return false;
 	out.host_path = m_root + path;
@@ -131,7 +132,10 @@ std::shared_ptr<std::vector<uint8_t>> spike3_vfs::open_write(const std::string &
 	auto bytes = std::make_shared<std::vector<uint8_t>>();
 	source base;
 	if (!truncate && open(path, base)) { // copy the base file up
-		if (base.data) bytes->assign(base.data, base.data + base.size);
+		if (base.data) {
+			const uint8_t *data = base.resolve ? base.resolve(base.data) : base.data;
+			if (data) bytes->assign(data, data + base.size);
+		}
 		else {
 			std::ifstream in(fs::u8path(base.host_path), std::ios::binary);
 			bytes->resize(base.size);

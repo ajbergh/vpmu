@@ -45,6 +45,7 @@ set(_PINMAME_SPIKE3_SOURCES
    src/spike3/spike3_pinmame.cpp
    src/spike3/spike3_profiles.cpp
    src/spike3/spike3_root.cpp
+   src/spike3/spike3_set.cpp
    src/spike3/spike3_titles.cpp
    src/spike3/spike3_vfs.cpp
 )

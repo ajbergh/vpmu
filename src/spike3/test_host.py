@@ -1,5 +1,5 @@
 # license:BSD-3-Clause
-"""Windows x64 library smoke test. Use an empty working directory with roms/<set> or SPIKE3_IMAGES."""
+"""Windows x64 library smoke test. Use an empty working directory with roms/<set>.zip (or roms/<set>) or SPIKE3_IMAGES."""
 import ctypes as c
 import os
 from pathlib import Path

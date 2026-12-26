@@ -418,16 +418,12 @@ bool spike3_linux::start(const config &cfg, std::string &error)
 		error = "the saved NVRAM block is not a Spike 3 filesystem";
 		return false;
 	}
-	m_resolve.clear();
-	for (const auto &f : m_cfg.files) {
-		m_vfs.add_file(f.path, f.data, f.size);
-		if (f.resolve) m_resolve[f.path] = f.resolve;
-	}
+	for (const auto &f : m_cfg.files) m_vfs.add_file(f.path, f.data, f.size, f.resolve);
 	// a link reads as the file it leads to (/games/game: the title's program)
 	for (const auto &l : m_cfg.links) {
 		const std::string target = l.second[0] == '/' ? l.second : l.first.substr(0, l.first.rfind('/') + 1) + l.second;
 		for (const auto &f : m_cfg.files)
-			if (f.path == target) { m_vfs.add_file(l.first, f.data, f.size); if (f.resolve) m_resolve[l.first] = f.resolve; }
+			if (f.path == target) m_vfs.add_file(l.first, f.data, f.size, f.resolve);
 	}
 	for (const std::string &d : m_cfg.directories) m_vfs.add_directory(d);
 
@@ -1498,8 +1494,7 @@ std::string spike3_linux::at_path(int64_t dirfd, const std::string &path) const
 bool spike3_linux::open_file(const std::string &guest, spike3_vfs::source &src) const
 {
 	if (!m_vfs.open(guest, src)) return false;
-	const auto r = m_resolve.find(guest);
-	return r == m_resolve.end() || src.written || (src.data = r->second(src.data)) != nullptr;
+	return src.written || !src.resolve || (src.data = src.resolve(src.data)) != nullptr;
 }
 
 bool spike3_linux::read_whole(const std::string &guest, std::vector<uint8_t> &out) const

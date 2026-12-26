@@ -242,18 +242,18 @@ Mirror the Spike 2 arrangement exactly (`src/wpc/spike2.c`, `spike2_pinmame.cpp`
 2. **NVRAM**: the machine keeps its EEPROMs (0x50 and 0x57 over I2C: `spike3_machine`'s `m_eeproms`) and the
    files written under `/data`: the same block format as Spike 2's `nvram()`/`set_nvram()`. A blank machine
    opens Guided Setup.
-3. **The set**: a stored zip (or folder) with the game folder's files at the top level and the card's root
-   files below `root/`, read on demand like `spike2_set` (the 1.8 GB `image.bin` is mapped lazily; the clips and
-   scenes are many files). Reuse `spike2_set` if it needs no change; otherwise share it. The ROMs PinMAME checks
-   are the small files: `game`, `conagent`, the `.hex` node firmware, `netbridge.elf`, the `version.txt`s,
-   `powerdist_ext.hex`, and the libraries the game needs (found as `make_romset.py`'s ELF walk finds them).
-4. **Building the set**: Spike 3 needs a step Spike 2's builder does not have, LUKS2. In the app's `rombuild`:
-   read the MBR, find the LUKS2 partitions, **ask the user for their OTP key** (as it asks for the Spooky
-   updates' keys: a window, `--key-file`, used for that build only and kept nowhere), unlock (PBKDF2-SHA256, AF
-   merge, AES-XTS: the app has AES for the Spooky updates; XTS needs adding), then read ext4 (the reader already
-   does ext2/3/4, and a zip's `.raw` with Deflate64). Add the sets' CRCs to `sets_data.cpp`. A reference
-   implementation in Python is Kiki's `spike_extract.py` (`luks2_unlock`), whose format notes are in
-   `tools/spk-extract/docs/spike3/format.md`.
+3. **The set**: a self-contained stored zip (`<set>.zip`, ZIP64 when over 4 GB) with the extracted root
+   filesystem's paths at the top level (`games/<title>/...`, `lib/...`, `usr/...`), mapped whole and read on
+   demand like `spike2_set` (`spike3_set`; the 1.8 GB `image.bin` is mapped lazily and the clips and scenes are
+   many files). Internal links and junctions are followed so the zip stands alone; empty directories are kept.
+   Extracted folders and legacy directory junctions remain accepted. The card extraction/package path is:
+   the app extracts with Kiki's local `spike_extract_win.py` (using the user's OTP key, never stored), matches
+   the executable digest, then builds the stored zip in `rombuild`; `import_root.py --roms` does the same from
+   an already extracted folder. The sets' CRCs/digests live in `spike3_sets.inc`.
+4. **Building the set**: LUKS2/ext4 extraction is done by Kiki's `spike_extract.py`/`spk-extract` (AES-XTS,
+   PBKDF2-SHA256, AF merge; format notes in `tools/spk-extract/docs/spike3/format.md`), invoked by the app's
+   `rombuild` with the user's card and key. The resulting root filesystem is packaged by `write_zip` (stored,
+   ZIP64, CRCs checked as it copies), the same zip writer Spike 2's sets use.
 5. **Set names.** PinMAME-style as Spike 2's (`<abbr>_<version>h` for LE, no suffix for Pro, `e` for Home
    Edition); Transformers MTMTE LE 1.00.0 first. The titles' abbreviations: `acdr` (AC/DC Remastered), `fallout`,
    `pokemon`, `swars` (Star Wars 2025), `tfmt` (Transformers MTMTE) and `twdr` (Walking Dead Remastered).

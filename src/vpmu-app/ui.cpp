@@ -1199,7 +1199,7 @@ void App::draw_add_game()
                          "A set already in the roms folder is kept, and a stopped build goes on where it left off.");
    if (rombuild::Builder::spike3_card(path_u8(m_software)))
    {
-      ImGui::TextWrapped("Encrypted SPIKE 3 card. On Windows, click Build to enter your key or link a readable folder below.");
+      ImGui::TextWrapped("Encrypted SPIKE 3 card. On Windows, click Build to enter your key or choose a readable card folder below to build a self-contained ROM set zip.");
       if (ImGui::Button("Choose extracted folder...") && m_picker)
          m_picker(Pick::Folder, [box = m_picked, card = std::string(m_software)](std::vector<std::string> paths) {
             if (paths.empty())
