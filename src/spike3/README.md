@@ -64,6 +64,10 @@ frame read back as a 32-bit DIB and stretched into it; closing the window stops 
 `spike3boot --root acdc --game /games/ac_dc_remastered/game --gl <ANGLE dir> --rest --patch --window
 --seconds 75 --press 0:10@19:250,0:8@20:250,1:16@22:800,1:16@23:800,1:16@24:800,1:16@25:800,1:11@28:800,...`.
 
+With **`--window`** the same run also **plays the sound** (stereo 16-bit 44.1 kHz through waveOut, six 100 ms
+buffers) and the window mode paces the emulation to the wall clock (a slice sleeps when the emulation is
+ahead; it never sleeps when behind, it catches up).
+
 **The SPI port's transfers take their wire time** (measured 2026-12-25): the CPU board's SPI service thread
 polls `/dev/spidev4.0` in a tight loop with an `SPI_IOC_MESSAGE` ioctl each turn (requests
 `0x40046b04` sets the clock, `0x40206b00` is the transfer); returning instantly let it run 3.5 M ioctls per
@@ -75,6 +79,20 @@ completion does: the thread sleeps while the others run. Measured: a 2 s run 8.5
 3.97 M -> 25,847, SPI ioctls 2.5 M -> 2,948; a 34 s run with the game start 212.8 s (36 s) -> **40.0 s wall
 (0.85x real time)**, 442,315 syscalls, 51,240 SPI ioctls, same behaviour (Trough fired 11, flipper reflexes
 1 each).
+
+**The clip decode's host cost** (measured 2026-12-25): the attract clip is 1920x1080 HEVC at 30 fps; the
+decoder had been opened with `threads=1`, converted a full 8 MB RGBA picture per frame in a scalar loop and
+`spike3_outputs`-style uploads had copied it again - 22 s of emulated time took 25.3 s wall with the clip
+playing against 14.8 s without any decoder (1.49x). Now: FFmpeg frame threads (`threads=8`, `thread_type
+frame`; the send is retried when the decoder answers EAGAIN as its queue fills); the YUV420 to RGBA
+conversion has an SSE2 fast path; and a large clip's picture is made at **half size** (960x540, each pixel the
+average of its 2x2 block - the scene samples the texture scaled to the panel as for any clip size): 899
+frames of a 1920x1080 H.264 clip went 17.4 s -> 7.15 s in `vtest` (decode alone 1.4 s, the fresh 8 MB
+buffer's page faults were the rest). Measured in the game: the 22 s run 25.3 s -> **17.5 s wall (1.26x)**,
+the 34 s game-start run 40.0 s -> **23.8 s wall (1.43x real time)**, same behaviour. The first ~6 s of boot
+stay slower (~0.7x: ANGLE's shader compiles and the guest's asset loading, before the clip path), then the
+emulation is ahead of real time; with the window's pacing the panel is 60 Hz at 1x and the sound is
+continuous once past boot.
 
 - **What the game needs.** `libgbm.so.1`, `libEGL.so.1` and `libGLESv2.so.2` are Mesa's on the card
   (`/usr/lib64`, with GPU drivers the machine has not): the host provides all three (`spike3_hle_gl*.cpp`, the
