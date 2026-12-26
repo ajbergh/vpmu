@@ -76,8 +76,10 @@ void spike3_machine::start(const config &cfg)
 	m_drm.start(cfg.display_width, cfg.display_height, 60);
 	m_video_frames.clear();
 	spike3_gl::display_config display = cfg.display;
-	display.lcd_width = cfg.display_width;
-	display.lcd_height = cfg.display_height;
+	if (display.lcd_storage.empty()) {
+		display.lcd_width = cfg.display_width;
+		display.lcd_height = cfg.display_height;
+	}
 	display.video_frames = &m_video_frames;
 	m_gl.start(display, cfg.log);
 	m_audio.start(cfg.log);
@@ -200,7 +202,7 @@ uint64_t spike3_machine::memory(const std::string &path, uint64_t offset, uint64
 	return path == "/dev/dri/card1" ? m_drm.memory(offset, len) : 0;
 }
 
-void spike3_machine::set_switch(uint8_t slot, uint8_t input, bool closed)
+void spike3_machine::set_switch(uint8_t slot, uint8_t input, bool closed, uint64_t now_ns)
 {
 	if (slot == 0) {
 		// the CPU board's own inputs, the SPI channel 0 (spike3_cpuboard.cpp)
@@ -213,7 +215,7 @@ void spike3_machine::set_switch(uint8_t slot, uint8_t input, bool closed)
 	else m_inputs[slot][input / 8] |= uint8_t(1u << (input % 8));
 	// the node's own local rules run off its switches: a coil whose rule names this switch (and
 	// polarity) as its primary contact fires when the switch makes that edge
-	if (closed != was_closed) m_outputs.switch_changed(m_inventory, slot, input, closed, 0);
+	if (closed != was_closed) m_outputs.switch_changed(m_inventory, slot, input, closed, now_ns);
 }
 
 spike3_inventory spike3_machine::find_devices(uint64_t image_end)

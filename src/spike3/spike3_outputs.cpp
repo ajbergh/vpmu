@@ -228,17 +228,28 @@ void spike3_outputs::frame(const spike3_inventory &inv, uint8_t slot, const uint
 			c.duration = 0;
 		}
 		c.fires++;
+		c.drive = c.level < 0 ? 255 : c.level;
+		c.until_ns = now_ns + uint64_t(c.duration ? c.duration : 32) * 1000000;
+		c.held = false;
 		if (on_pulse && c.level) on_pulse(c.name);
 		break;
 	}
 	case 0x4d: // CoilStop: the driver's release
-		if (payload_len >= 1) coil_for(inv, slot, inner[1], now_ns).stops++;
+		if (payload_len >= 1) {
+			coil &c = coil_for(inv, slot, inner[1], now_ns);
+			c.stops++;
+			c.drive = 0;
+			c.held = false;
+		}
 		break;
 	case 0x41: { // CoilConfig: the driver's local rule (a 47/48-byte form), or its clear (one byte)
 		if (payload_len < 1) return;
 		coil &c = coil_for(inv, slot, inner[1], now_ns);
 		if (payload_len == 1) {
 			c.cleared++;
+			c.rule_primary = c.rule_secondary = -1;
+			c.held = false;
+			c.drive = 0;
 			break;
 		}
 		if (payload_len >= 9) {
@@ -293,6 +304,11 @@ void spike3_outputs::switch_changed(const spike3_inventory &inv, uint8_t slot, u
 			c.reflex_fires++;
 			c.level = c.rule_pulse_level;
 			c.duration = c.rule_pulse_ticks;
+			c.drive = c.level;
+			c.until_ns = now_ns + uint64_t(c.duration) * 1000000;
+			c.held = c.rule_hold_level != 0;
+		} else if (c.rule_primary == int(bit)) {
+			c.held = false;
 		}
 		if (c.rule_secondary >= 0 && c.rule_secondary == int(bit) && closed) c.reflex_releases++;
 		c.last_ns = now_ns;
@@ -358,4 +374,25 @@ std::string spike3_outputs::summary() const
 		s += head + lit;
 	}
 	return s;
+}
+
+void spike3_outputs::sample(uint64_t now_ns, uint8_t *sol, size_t nsol, uint8_t *lamps, size_t nlamps) const
+{
+	for (auto &item : m_coils) {
+		const coil &c = item.second;
+		if (!c.manual_id) continue;
+		const size_t id = c.manual_id <= 32 ? c.manual_id : c.manual_id + 18;
+		const int level = now_ns < c.until_ns ? c.drive : c.held ? c.rule_hold_level : 0;
+		const uint8_t value = uint8_t(level > 255 ? 255 : level);
+		if (id < nsol) sol[id] = value;
+		const size_t flip = c.name == "Left Flipper" ? 48 : c.name == "Right Flipper" ? 46 : 0;
+		if (flip && flip < nsol) {
+			sol[flip] = value;
+			if (c.rule_primary >= 0 && c.rule_pulse_level) sol[33] = 255;
+		}
+	}
+	if (lamps) for (auto &item : m_lamps) {
+		const lamp &l = item.second;
+		if (l.manual_id && l.manual_id < nlamps) lamps[l.manual_id] = uint8_t(l.level);
+	}
 }
