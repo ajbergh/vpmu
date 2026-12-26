@@ -5,8 +5,60 @@ Remastered ...). The game is a Godot program: a dynamically linked **AArch64** L
 Raspberry Pi CM4 class board. Like Spike 2 (`src/spike2/README.md`) it runs under dynarmic with Linux emulated
 at the system-call level, and the node boards, the netbridge, the LCD and the sound are modelled around it.
 
-**Status: bring-up. Nothing is playable in VPX yet, and no Spike 3 game is in the supported list.** What works
-and what does not is below; do not read this directory as "Spike 3 support" until the last section is done.
+**Experimental, opt-in.** Configure with `-DPINMAME_SPIKE3=ON` and build the Release targets
+`vpmu_plugin` and `spike3boot`. The [set list](spike3_sets.inc) covers 19 Kiki profile versions
+and Transformers LE 1.00.0. These entries are marked experimental. Registration alone does
+not establish that a release boots or plays. The measurements below are development history.
+
+## Using extracted games
+
+1. Use your own complete extracted filesystem. For example, set `SPIKE3_IMAGES` to the directory
+   containing `ac_dc_remastered-0.87.0/games/ac_dc_remastered/game`. Alternatively put the
+   filesystem under `roms/s3ac_0870/`. Keep all sibling files and directories.
+   Availability checks for the executable. Startup verifies the executable digest when known.
+   An empty digest in the set list means the release is unverified.
+2. On Windows point `SPIKE3_ANGLE` at the directory containing libEGL and libGLESv2 and
+   `SPIKE3_FFMPEG` at a compatible local FFmpeg runtime. No game or decoder is bundled.
+3. Use VPMU.Controller and the short set ID for cGameName. The plugin can discover a table's
+   `kiki/images` directory. A library host can call `PinmameSetSpike3Images` before running a set.
+   The table must drive its physical switches, including trough and captive balls. Only the
+   standalone harness simulates ball serve. Each set has its own VPMU NVRAM.
+   Existing Kiki.Controller table scripts and saves require separate integration.
+
+The guest renders at 1920×1080. PinMAME receives a 1280×720 LCD and 44.1 kHz stereo.
+For a standalone smoke test substitute the extracted root, game folder and ANGLE directory:
+
+```powershell
+spike3boot --root $root --game /games/pokemon_le/game --gl $env:SPIKE3_ANGLE --seconds 40 --devices --serve --press '0:10@19:250,0:8@20:250,1:16@22:800,1:16@23:800,1:16@24:800,1:16@25:800,1:11@28:800'
+```
+
+### Windows x64 host regression check
+
+Run in a fresh working directory with `SPIKE3_IMAGES` set, or with a test `roms/<set>` directory.
+Pass absolute paths for the script and DLL. Use one process per set.
+
+```powershell
+python "$repo/src/spike3/test_host.py" "$build/Release/vpmu64.dll" s3ac_0870
+```
+
+This drives the public API for 48 seconds of audio callbacks. It requires nonblack frames,
+non-silent samples, lamps, a trough pulse after Start, Game On and a nonempty save.
+The wall timings include startup and callback overhead. This does not measure speaker latency
+or prove that the VPX player keeps up. The switch fixtures are specific to the named releases.
+Pass the images folder as an optional third argument to exercise the plugin's per-table override.
+
+| Set | Library smoke test | Wall seconds at 45 s of audio callbacks |
+| --- | --- | ---: |
+| AC/DC Remastered 0.87.0 (`s3ac_0870`) | Passed | 53.20 |
+| Transformers LE 1.00.0 (`s3tf_1000`) | Passed | 53.49 |
+| Fallout Pro 0.80.0 (`s3fop_0800`) | Passed | 87.21 |
+| Pokémon LE 0.87.0 (`s3pkle_0870`) | Passed | 63.16 |
+| Walking Dead Remastered LE 0.93.0 (`s3wd_0930`) | Passed | 49.59 |
+
+The AC/DC and Transformers inventory dumps matched the previous 516 and 402 CSV lines
+respectively, including their headers. The changed audio pacing reserves a complete write
+inside the PCM buffer. Startup, rendering and emulation overhead can still cause underruns.
+No other release should be inferred to work from an edition or folder name.
 
 ## Where it comes from
 
@@ -402,29 +454,11 @@ Kiki has this exact version (`AC_DC_REMASTERED/0.87.0`), so its profile gives th
   **without `--gl`** on AC/DC stops at 1.5 s in `src/ShaderProgram.cpp`: with no ANGLE every GL name is 0 and
   the game's own assert fires - not a fault of the tables.
 
-## Not done (what stops a game here, in order)
+## Remaining work
 
-2. **Video**: the clips decode and play (above); the black screen after the attract clip ends (AC/DC, 24 s on)
-   is unexplained; the clip audio is ignored. Sound, libgpiod, libglib's threads and main loop, libnl, libcurl
-   and GStreamer's two calls are in (above); popen/system stays refused and the game copes.
-
-The earlier list (kept for reference):
-
-The full plan is in [ROADMAP.md](ROADMAP.md) (seven phases, each with its acceptance check), and
-[PROMPTS.md](PROMPTS.md) has a self-contained prompt for each phase. The list below is the short form.
-
-1. ~~The graphics libraries~~ - done, see "Phase 1" above (live speed is not).
-2. **Sound** (`libasound`, 18 functions), **video** (the game decodes H.264/HEVC through libavcodec 59:
-   25 functions, which VPMU would provide on top of its own decoder, `spike2_h264`), GPIO (`libgpiod`, 8),
-   and the small ones (libglib's 7, uuid's 7, libnl's 29, curl's 9, GStreamer's 2).
-3. **The machine's outputs and inputs**: the node boards' coil, lamp and switch commands decoded to the
-   manual's numbers, from the title's own tables (the structure finder is in: `--devices`, AC/DC 85/27/403
-   and Transformers 80/22/299 matching Kiki's builder); rest states, the coil rules and levels, LEDs and the
-   cabinet's switches' roles, motors, the QR reader; a switch's runtime number is its master class-1
-   ordinal (ours matched AC/DC's committed profile: Start 81, Left Coin 83, Trough 1 34, Shooter Lane 36).
-4. **PinMAME's half** (`src/wpc/spike3.c`, the library's C contract), the ROM set (`make_romset`, the app's ROM
-   builder with the sets' CRCs, which needs the `.sdcard-secure.raw` image read through LUKS2), the plugin's
-   system script, and the supported-list entries.
-5. **Every release.** A game's identity (netbridge and power board versions, node firmware, the chip table's
-   place in the program, the switch table's anchors) is per version, found by structure as Spike 2's are; none of
-   it is done beyond Transformers' 1.00.0 start.
+- Confirm sustained audio timing, frame delivery and gameplay inside VPX with real table scripts.
+- Verify every listed version, optional boards, motor outputs, lamp fades and addressable LEDs.
+- Add app-based ROM import and repeatable tests for persistence and extended play.
+- Diagnose the standalone Walking Dead Remastered LE 0.93.0 startup fault. The harness reads
+  address 0x58 in a guest mutex call before 1 s. Shortening scheduler intervals alone did not fix it.
+  The same extracted image passed the library test using the table-local images override.
