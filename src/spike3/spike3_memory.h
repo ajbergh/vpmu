@@ -103,6 +103,7 @@ private:
 	uint8_t *m_flags = nullptr;  // PAGES flag bytes
 	uint64_t m_mapped_pages = 0;
 	uint64_t m_brk_base = 0, m_brk = 0;
+	uint64_t m_place_cursor = MMAP_TOP >> PAGE_BITS; // top-down mmap cursor, reset when pages are freed
 	std::function<void (uint64_t, uint64_t)> m_on_change;
 	// lazy mappings by first page: how many pages, the file bytes behind the first and their count
 	struct lazy_run { uint64_t pages; const uint8_t *data; size_t size; };

@@ -190,6 +190,7 @@ void spike3_memory::decommit(uint64_t first_page, uint64_t count)
 {
 	const std::lock_guard<std::recursive_mutex> lock(m_shared_lock);
 	forget_lazy(first_page, count);
+	m_place_cursor = MMAP_TOP >> PAGE_BITS; // a freed hole may be above the old cursor
 #if !defined(_WIN32)
 	uint8_t *drop = nullptr; // host pages to give back, those side by side in one go
 	size_t drop_bytes = 0;
@@ -414,7 +415,7 @@ uint64_t spike3_memory::place(uint64_t addr, uint64_t count)
 		return addr;
 	}
 	const uint64_t floor = (m_brk + BRK_GAP) >> PAGE_BITS;
-	uint64_t end = MMAP_TOP >> PAGE_BITS; // one past the candidate run
+	uint64_t end = m_place_cursor; // one past the next candidate run
 	while (end >= floor + count) {
 		const uint64_t start = end - count;
 		uint64_t clash = 0;
@@ -434,7 +435,9 @@ uint64_t spike3_memory::map(uint64_t addr, uint64_t length, uint8_t prot)
 	const uint64_t where = place(addr, count);
 	if (!where) return 0;
 	if (addr && m_on_change) m_on_change(addr, count << PAGE_BITS);
-	return commit(where >> PAGE_BITS, count, prot) ? where : 0;
+	if (!commit(where >> PAGE_BITS, count, prot)) return 0;
+	if (!addr) m_place_cursor = where >> PAGE_BITS;
+	return where;
 }
 
 uint64_t spike3_memory::map_lazy(uint64_t addr, uint64_t length, uint8_t prot, const uint8_t *data, size_t size)
@@ -466,6 +469,7 @@ uint64_t spike3_memory::map_lazy(uint64_t addr, uint64_t length, uint8_t prot, c
 			if (open && !fill(edge, edge)) return 0;
 		}
 #endif
+	if (!addr) m_place_cursor = where >> PAGE_BITS;
 	return where;
 }
 
