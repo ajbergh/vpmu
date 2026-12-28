@@ -40,6 +40,10 @@ const uint8_t *s3_lcd(unsigned *sequence);
 int s3_lcd_direct(void);
 // The second physical display (Fallout's 800x480 Playfield LCD); null when the title has none
 const uint8_t *s3_lcd1(unsigned *sequence);
+// 1 when the secondary LCD readback writes directly into a padded surface (no copy into PinMAME's bitmap)
+int s3_lcd1_direct(void);
+// Row pitch in bytes of the direct secondary surface
+unsigned s3_lcd1_stride(void);
 
 #ifdef __cplusplus
 }

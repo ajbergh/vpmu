@@ -268,7 +268,8 @@ void spike3_gl::impl::read_frame(const buffer_object &bo, bool secondary, uint64
 		if (swap) core_rgba_to_xrgb(reinterpret_cast<UINT32 *>(dst), src, int(w)); // r,g,b,a to 0x00RRGGBB words (SIMD)
 		else std::memcpy(dst, src, row);
 	};
-	const size_t storage_stride = (!secondary && cfg.lcd_stride) ? cfg.lcd_stride : row;
+	const size_t storage_stride = secondary ? (cfg.secondary_lcd_stride ? cfg.secondary_lcd_stride : row)
+		: (cfg.lcd_stride ? cfg.lcd_stride : row);
 	uint8_t *out;
 	if (w == target_w && h == target_h && storage.size() >= storage_stride * h) out = storage.data();
 	else { scratch_buf.resize(bytes); out = scratch_buf.data(); }

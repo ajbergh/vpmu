@@ -235,7 +235,21 @@ static PINMAME_VIDEO_UPDATE(spike3_lcd2_video)
 	const UINT8 *pixels = s3_lcd1(&seq);
 	if (core_video_key(&lastFrame2, seq) && CORE_VIDEO_KEEP_UNCHANGED) return;
 	if (!pixels) { spike3_clear_video(bitmap, layout, S3_WIDTH2, S3_HEIGHT2); return; }
+#ifdef LIBPINMAME
+	if (s3_lcd1_direct()) return; // libpinmame's videoFrameSource reads the HLE surface directly
+#endif
 	spike3_copy_video(bitmap, layout, pixels, S3_WIDTH2, S3_HEIGHT2);
+}
+static const UINT32 *spike3_lcd2_source(const core_tLCDLayout *layout, UINT32 *stride_bytes)
+{
+	unsigned seq;
+	const UINT8 *pixels;
+	(void)layout;
+	if (!s3_lcd1_direct()) return NULL;
+	pixels = s3_lcd1(&seq);
+	if (!pixels) return NULL;
+	*stride_bytes = s3_lcd1_stride();
+	return (const UINT32 *)pixels;
 }
 static core_tLCDLayout spike3_lcd[] = {
 	{0, 0, S3_HEIGHT, S3_WIDTH, CORE_VIDEO, (genf *)spike3_lcd_video, NULL}, {0}
@@ -370,6 +384,7 @@ static core_tGameData spike3Data = {
 	INPUT_PORTS_START(id) CORE_PORTS SPIKE3_COMPORTS INPUT_PORTS_END \
 	static void init_##id(void) { \
 		spike3Data.lcdLayout = (!strcmp(folder, "fallout_le") || !strcmp(folder, "fallout_pro")) ? spike3_lcd_dual : spike3_lcd; \
+		if (spike3Data.lcdLayout == spike3_lcd_dual) spike3_lcd_dual[1].videoFrameSource = (genf *)spike3_lcd2_source; \
 		core_gameData = &spike3Data; } \
 	ROM_START(id) ROM_REGION(4, REGION_USER1, ROMREGION_ERASE00) ROM_END \
 	CORE_GAMEDEFNV(id, title " (" version ", Spike 3 experimental)", 2026, "Stern", spike3, GAME_NOT_WORKING)

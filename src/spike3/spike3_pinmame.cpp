@@ -69,9 +69,12 @@ struct session {
 	spike3_linux os{cpu, mem};
 	spike3_machine board{mem};
 	std::vector<uint8_t> game_bytes; // folder-mode executable read once for its hash and the ELF load
-	std::vector<uint8_t> pixels, pixels2, saved;
+	std::vector<uint8_t> pixels, saved;
+	std::unique_ptr<uint8_t[]> lcd2_surface; // fixed for the session; never reallocated while callbacks read it
+	size_t lcd2_size = 0;
 	const uint8_t *lcd_surface = nullptr;
-	bool lcd_direct = false;
+	bool lcd_direct = false, lcd2_direct = false;
+	unsigned lcd2_stride = 0;
 	unsigned sequence = 0, sequence2 = 0;
 	uint64_t inventory_due = 0;
 	void (*log)(const char *);
@@ -285,13 +288,24 @@ try {
 		if (w == S3_WIDTH && h == S3_HEIGHT) ++s.sequence;
 	};
 	if (board.secondary_width && board.secondary_height) {
-		s.pixels2.resize(size_t(S3_WIDTH2) * S3_HEIGHT2 * 4);
+		// Direct scaled BGRA surface for the Playfield LCD, with PinMAME-like row padding (16 pixels
+		// on each side, as its 32-bit screen bitmap has). libpinmame reads this surface directly.
+		// It is allocated once here, before `active` is published and emulation starts; nothing changes
+		// it during the session, so the callback's pointer stays valid until s3_stop().
+		s.lcd2_stride = (S3_WIDTH2 + 2 * 16) * 4;
+		s.lcd2_size = size_t(s.lcd2_stride) * S3_HEIGHT2;
+		s.lcd2_surface = std::make_unique<uint8_t[]>(s.lcd2_size);
+		s.lcd2_direct = true;
 		board.display.secondary_lcd_width = S3_WIDTH2;
 		board.display.secondary_lcd_height = S3_HEIGHT2;
-		board.display.secondary_lcd_storage = s.pixels2;
+		board.display.secondary_lcd_stride = s.lcd2_stride;
+		board.display.secondary_lcd_storage = std::span<uint8_t>(s.lcd2_surface.get(), s.lcd2_size);
 		board.display.on_secondary_frame = [&s](const uint8_t *, uint32_t w, uint32_t h, uint64_t, uint64_t) {
 			if (w == S3_WIDTH2 && h == S3_HEIGHT2) ++s.sequence2;
 		};
+	} else {
+		s.lcd2_direct = false;
+		s.lcd2_stride = 0;
 	}
 	s.board.start(board);
 	s.board.outputs().set_game_held(board.game_held);
@@ -525,8 +539,18 @@ int s3_lcd_direct(void)
 
 const uint8_t *s3_lcd1(unsigned *sequence)
 {
-	*sequence = active && !active->pixels2.empty() ? active->sequence2 : 0;
-	return *sequence ? active->pixels2.data() : nullptr;
+	*sequence = active && active->lcd2_direct ? active->sequence2 : 0;
+	return *sequence ? active->lcd2_surface.get() : nullptr;
+}
+
+int s3_lcd1_direct(void)
+{
+	return active && active->lcd2_direct ? 1 : 0;
+}
+
+unsigned s3_lcd1_stride(void)
+{
+	return active && active->lcd2_direct ? active->lcd2_stride : 0;
 }
 
 void s3_audio(int16_t **channels, int frames)

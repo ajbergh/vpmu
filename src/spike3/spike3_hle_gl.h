@@ -54,9 +54,11 @@ public:
 		std::span<uint8_t> lcd_storage;
 		uint32_t lcd_stride = 0;
 		// Fallout's declared second display (800x480 "Playfield LCD", its own KMS CRTC/framebuffer):
-		// the secondary frame is read back into secondary_lcd_storage and/or on_secondary_frame
+		// the secondary frame is read back into secondary_lcd_storage and/or on_secondary_frame.
+		// secondary_lcd_stride is its row pitch in bytes (0 for tightly packed width * 4).
 		uint32_t secondary_lcd_width = 0, secondary_lcd_height = 0;
 		std::span<uint8_t> secondary_lcd_storage;
+		uint32_t secondary_lcd_stride = 0;
 		std::function<void (const uint8_t *pixels, uint32_t width, uint32_t height, uint64_t frame, uint64_t now_ns)> on_secondary_frame;
 		bool bgra = false;
 		void *native_window = nullptr; // standalone EGL presentation, bypass CPU readback

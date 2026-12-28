@@ -1,11 +1,12 @@
 // license:BSD-3-Clause
 // Standalone: build the spike3_test_lcd CMake target (or link like spike3boot).
-// Checks that a scaled BGRA readback writes the expected pixels at the right row offsets when the
-// destination surface has PinMAME's padded row stride.
+// Checks that scaled BGRA readback writes the expected pixels at the right row offsets when the
+// destination surfaces (primary and Fallout's secondary display) have padded row strides.
 #include "spike3_gl_impl.h"
 #include "spike3_drm.h"
 #include "spike3_memory.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -32,8 +33,13 @@ int main()
 	// The source KMS buffer is larger than the LCD target: the readback must use its scaled FBO path.
 	constexpr uint32_t src_w = 64, src_h = 48;
 	constexpr uint32_t dst_w = 32, dst_h = 24;
-	// PinMAME's 32-bit screen bitmap rounds its row width up by eight pixels of safety padding.
-	constexpr uint32_t stride = (dst_w + 8) * 4;
+	// PinMAME's 32-bit screen bitmap pads each row by 16 pixels on each side. Allocate both
+	// surfaces once with room for the largest pitch, then change the configured pitches mid-session.
+	constexpr uint32_t stride = (dst_w + 2 * 16) * 4;
+	constexpr uint32_t stride2 = (dst_w + 2 * 16 + 8) * 4;
+	constexpr uint32_t max_stride = (dst_w + 2 * 16 + 16) * 4;
+	constexpr uint32_t stride_changed = (dst_w + 2 * 16 + 4) * 4;
+	constexpr uint32_t stride2_changed = (dst_w + 2 * 16 + 12) * 4;
 	constexpr uint8_t sentinel = 0xA5;
 
 	spike3_gl::impl gl(drm);
@@ -42,11 +48,20 @@ int main()
 	gl.cfg.lcd_width = dst_w;
 	gl.cfg.lcd_height = dst_h;
 	gl.cfg.lcd_stride = stride;
-	std::vector<uint8_t> storage(size_t(stride) * dst_h, sentinel);
+	std::vector<uint8_t> storage(size_t(max_stride) * dst_h, sentinel);
 	gl.cfg.lcd_storage = storage;
-	bool delivered = false;
-	gl.cfg.on_frame = [&](const uint8_t *, uint32_t w, uint32_t h, uint64_t, uint64_t) {
-		delivered = (w == dst_w && h == dst_h);
+	gl.cfg.secondary_lcd_width = dst_w;
+	gl.cfg.secondary_lcd_height = dst_h;
+	gl.cfg.secondary_lcd_stride = stride2;
+	std::vector<uint8_t> storage2(size_t(max_stride) * dst_h, sentinel);
+	gl.cfg.secondary_lcd_storage = storage2;
+	bool delivered = false, delivered2 = false;
+	const uint8_t *primary_pixels = nullptr, *secondary_pixels = nullptr;
+	gl.cfg.on_frame = [&](const uint8_t *pixels, uint32_t w, uint32_t h, uint64_t, uint64_t) {
+		if (w == dst_w && h == dst_h) { delivered = true; primary_pixels = pixels; }
+	};
+	gl.cfg.on_secondary_frame = [&](const uint8_t *pixels, uint32_t w, uint32_t h, uint64_t, uint64_t) {
+		if (w == dst_w && h == dst_h) { delivered2 = true; secondary_pixels = pixels; }
 	};
 	std::string lines;
 	gl.log_fn = [&](const std::string &line) { lines += line; lines += '\n'; };
@@ -102,36 +117,72 @@ int main()
 	bo.height = src_h;
 	bo.texture = texture;
 	// The readback ring keeps the GPU work behind fences: issue frames until an earlier PBO is ready.
-	for (int i = 0; i < 500 && !delivered; i++) {
-		gl.read_frame(bo, false, uint64_t(i) * 1000000);
-		if (!delivered) std::this_thread::sleep_for(std::chrono::milliseconds(1));
-	}
+	auto wait_readback = [&](bool secondary, bool &got) {
+		for (int i = 0; i < 500 && !got; i++) {
+			gl.read_frame(bo, secondary, uint64_t(i) * 1000000);
+			if (!got) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		}
+	};
+	wait_readback(false, delivered);
 	if (!delivered) {
-		std::fprintf(stderr, "spike3_test_lcd: no frame was delivered\n%s", lines.c_str());
+		std::fprintf(stderr, "spike3_test_lcd: no primary frame was delivered\n%s", lines.c_str());
+		return 1;
+	}
+	wait_readback(true, delivered2);
+	if (!delivered2) {
+		std::fprintf(stderr, "spike3_test_lcd: no secondary frame was delivered\n%s", lines.c_str());
 		return 1;
 	}
 
 	int failures = 0;
-	auto fail = [&](const char *why, uint32_t x, uint32_t y) {
-		if (failures++ < 8) std::fprintf(stderr, "spike3_test_lcd: %s at (%u,%u)\n", why, x, y);
+	auto fail = [&](const char *why, uint32_t x, uint32_t y, const char *surface) {
+		if (failures++ < 8) std::fprintf(stderr, "spike3_test_lcd: %s on %s at (%u,%u)\n", why, surface, x, y);
 	};
-	for (uint32_t y = 0; y < dst_h; y++) {
-		const uint8_t *row = &storage[size_t(y) * stride];
-		for (uint32_t x = 0; x < dst_w; x++) {
-			const int quadrant = (y >= dst_h / 2 ? 2 : 0) + (x >= dst_w / 2 ? 1 : 0);
-			const uint8_t *p = row + size_t(x) * 4;
-			// BGRA bytes of the quadrant's colour, followed by the source's opaque alpha.
-			if (p[0] != colors[quadrant][2] || p[1] != colors[quadrant][1] || p[2] != colors[quadrant][0]) {
-				fail("wrong BGRA pixel", x, y);
-				if (failures >= 8) break;
-			} else if (p[3] != 0xFF) {
-				fail("wrong alpha byte", x, y);
-				if (failures >= 8) break;
+	auto verify_surface = [&](const std::vector<uint8_t> &pixels, uint32_t pitch, const char *surface) {
+		for (uint32_t y = 0; y < dst_h; y++) {
+			const uint8_t *row = &pixels[size_t(y) * pitch];
+			for (uint32_t x = 0; x < dst_w; x++) {
+				const int quadrant = (y >= dst_h / 2 ? 2 : 0) + (x >= dst_w / 2 ? 1 : 0);
+				const uint8_t *p = row + size_t(x) * 4;
+				// BGRA bytes of the quadrant's colour, followed by the source's opaque alpha.
+				if (p[0] != colors[quadrant][2] || p[1] != colors[quadrant][1] || p[2] != colors[quadrant][0]) {
+					fail("wrong BGRA pixel", x, y, surface);
+					if (failures >= 8) break;
+				} else if (p[3] != 0xFF) {
+					fail("wrong alpha byte", x, y, surface);
+					if (failures >= 8) break;
+				}
 			}
+			for (uint32_t i = dst_w * 4; i < pitch; i++)
+				if (row[i] != sentinel) fail("row padding was overwritten", i / 4, y, surface);
 		}
-		for (uint32_t i = dst_w * 4; i < stride; i++)
-			if (row[i] != sentinel) fail("row padding was overwritten", i / 4, y);
+		for (size_t i = size_t(pitch) * dst_h; i < pixels.size(); i++)
+			if (pixels[i] != sentinel) fail("tail padding was overwritten", 0, 0, surface);
+	};
+	verify_surface(storage, stride, "primary");
+	verify_surface(storage2, stride2, "secondary");
+
+	// Change both pitches while the surfaces stay in place. The readback must use the new pitches
+	// on the next frames, keep writing into the same storage buffers, and leave padding untouched.
+	std::fill(storage.begin(), storage.end(), sentinel);
+	std::fill(storage2.begin(), storage2.end(), sentinel);
+	gl.cfg.lcd_stride = stride_changed;
+	gl.cfg.secondary_lcd_stride = stride2_changed;
+	delivered = delivered2 = false;
+	wait_readback(false, delivered);
+	if (!delivered) {
+		std::fprintf(stderr, "spike3_test_lcd: no primary frame was delivered after stride change\n%s", lines.c_str());
+		return 1;
 	}
+	wait_readback(true, delivered2);
+	if (!delivered2) {
+		std::fprintf(stderr, "spike3_test_lcd: no secondary frame was delivered after stride change\n%s", lines.c_str());
+		return 1;
+	}
+	if (primary_pixels != storage.data()) fail("primary storage changed during stride change", 0, 0, "primary");
+	if (secondary_pixels != storage2.data()) fail("secondary storage changed during stride change", 0, 0, "secondary");
+	verify_surface(storage, stride_changed, "primary after stride change");
+	verify_surface(storage2, stride2_changed, "secondary after stride change");
 	if (failures) {
 		std::fprintf(stderr, "spike3_test_lcd: %d check(s) failed\n", failures);
 		return 1;

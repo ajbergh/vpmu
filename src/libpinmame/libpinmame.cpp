@@ -582,6 +582,22 @@ static bool UpdatePinmameDisplayBitmap(PinmameDisplay* pDisplay, struct mame_bit
 	if (coreLayout && core_video_is_unchanged())
 		return false;
 
+	/* A layout with a direct source surface is already in host colour format, with its own row pitch: read it
+	   straight into the host buffer without going through PinMAME's screen bitmap */
+	if (coreLayout && coreLayout->videoFrameSource && (rotation == 0) && !IsPacked565Display(pDisplay->layout.type)) {
+		UINT32 stride = 0;
+		const UINT32* src = ((ptPinMAMEvideoSource)coreLayout->videoFrameSource)(coreLayout, &stride);
+		if (src && stride >= (UINT32)width * 4) {
+			bool changed = false;
+			for (int y = 0; y < height; y++) {
+				const UINT32* const srow = (const UINT32*)((const UINT8*)src + (size_t)y * stride);
+				changed = bgra ? CopyXRGBToBGRA((UINT32*)dst + (size_t)y * width, srow, width, changed)
+				               : CopyXRGBToRGB888(dst + (size_t)y * width * 3, srow, width, changed);
+			}
+			return changed;
+		}
+	}
+
 	/* A layout with a frame function hands its picture over in 32-bit colour, as its source has it, rather than as it is
 	   drawn into PinMAME's screen (which may be palette based at 15 bits, e.g. Stern SPIKE 1's colour displays) */
 	if (coreLayout && coreLayout->videoFrame && (rotation == 0) && !IsPacked565Display(pDisplay->layout.type)) {
