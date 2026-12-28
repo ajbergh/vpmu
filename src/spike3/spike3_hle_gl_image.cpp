@@ -108,7 +108,21 @@ void spike3_gl::impl::add_egl_contexts(std::vector<std::pair<std::string, spike3
 		// a video picture's pixels go up as they are (RGBA, DRM fourcc ABGR8888); a buffer object's
 		// texture is the game's to draw into
 		const void *pixels = img.video ? static_cast<const void *>(img.video->pixels.data()) : nullptr;
+		if (img.video && tex) {
+			auto prev = video_textures.find(GLuint(tex));
+			if (prev != video_textures.end() && prev->second.first == img.width && prev->second.second == img.height) {
+				// the same texture and size as the last picture: replace its pixels, keep the storage
+				a.glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, GLsizei(img.width), GLsizei(img.height), GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+				if (unpack) a.glBindBuffer(GL_PIXEL_UNPACK_BUFFER, GLuint(unpack));
+				note_once("video-upload", "gl: a decoded video picture (" + std::to_string(img.width) + "x" + std::to_string(img.height) + ") uploaded to a texture");
+				return;
+			}
+		}
 		a.glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, GLsizei(img.width), GLsizei(img.height), 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+		if (tex) {
+			if (img.video) video_textures[GLuint(tex)] = { img.width, img.height };
+			else video_textures.erase(GLuint(tex));
+		}
 		if (img.video) note_once("video-upload", "gl: a decoded video picture (" + std::to_string(img.width) + "x" + std::to_string(img.height) + ") uploaded to a texture");
 		if (unpack) a.glBindBuffer(GL_PIXEL_UNPACK_BUFFER, GLuint(unpack));
 		if (img.bo) bos[img.bo].texture = GLuint(tex);

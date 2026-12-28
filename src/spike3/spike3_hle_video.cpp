@@ -6,6 +6,7 @@
 #include "spike3_hle_video.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
 
@@ -66,6 +67,8 @@ constexpr size_t FRAME_DATA = 0, FRAME_LINESIZE = 64, FRAME_WIDTH = 104, FRAME_H
 constexpr size_t CTX_EXTRADATA = 88, CTX_EXTRADATA_SIZE = 96, CTX_WIDTH = 116, CTX_HEIGHT = 120;
 constexpr int PIX_YUV420P = 0, PIX_YUVJ420P = 12, PIX_NV12 = 23;
 constexpr int64_t NO_PTS = INT64_MIN;
+constexpr int AVERROR_EAGAIN = -11, AVERROR_EOF = -541478725;
+constexpr size_t MAX_READY_PICTURES = 8;
 constexpr int OLDEST_MAJOR = 58, NEWEST_MAJOR = 66; // libavcodec 58 = FFmpeg 4.0, 63 = FFmpeg 9
 
 template <typename T> T field(const void *base, size_t at) { T v; std::memcpy(&v, static_cast<const uint8_t *>(base) + at, sizeof(T)); return v; }
@@ -302,6 +305,14 @@ spike3_video_decoder::spike3_video_decoder() = default;
 
 spike3_video_decoder::~spike3_video_decoder()
 {
+	{
+		std::lock_guard<std::mutex> lock(m_lock);
+		m_stop = true;
+		m_queue.clear();
+		m_ready.clear();
+	}
+	m_cv.notify_all();
+	if (m_worker.joinable()) m_worker.join();
 	const ff_system &a = ff();
 	if (!a.ok) return;
 	if (m_frame) a.frame_free(&m_frame);
@@ -376,16 +387,128 @@ bool spike3_video_decoder::open(int codec_id, uint32_t width, uint32_t height, c
 	m_open = true;
 	m_draining = false;
 	m_flushed = false;
+	{
+		std::lock_guard<std::mutex> lock(m_lock);
+		m_stop = false;
+		m_reset_requested = m_reset_acked = false;
+		m_eof = false;
+	}
+	m_worker = std::thread([this] { worker_main(); });
 	return true;
 }
 
 void spike3_video_decoder::send(const uint8_t *data, size_t size, int64_t pts)
 {
+	if (!m_open || m_draining || !data || !size) return;
+	command cmd;
+	cmd.data.assign(data, data + size);
+	cmd.pts = pts;
+	{
+		std::lock_guard<std::mutex> lock(m_lock);
+		if (m_stop) return;
+		m_queue.push_back(std::move(cmd));
+	}
+	m_cv.notify_all();
+}
+
+void spike3_video_decoder::flush()
+{
 	if (!m_open || m_draining) return;
+	m_draining = true;
+	command cmd;
+	cmd.flush = true;
+	{
+		std::lock_guard<std::mutex> lock(m_lock);
+		if (m_stop) return;
+		m_queue.push_back(std::move(cmd));
+	}
+	m_cv.notify_all();
+}
+
+void spike3_video_decoder::reset()
+{
+	if (!m_open) return;
+	m_draining = false;
+	m_flushed = false;
+	std::unique_lock<std::mutex> lock(m_lock);
+	if (!m_worker.joinable()) return;
+	++m_generation;
+	m_reset_requested = true;
+	m_reset_acked = false;
+	m_queue.clear();
+	m_ready.clear();
+	m_eof = false;
+	m_cv.notify_all();
+	m_cv.wait(lock, [this] { return m_reset_acked || m_stop; });
+}
+
+void spike3_video_decoder::receive(std::vector<picture> &out)
+{
+	std::lock_guard<std::mutex> lock(m_lock);
+	for (auto &p : m_ready) out.push_back(std::move(p));
+	m_ready.clear();
+	m_cv.notify_all();
+}
+
+bool spike3_video_decoder::finished() const
+{
+	std::lock_guard<std::mutex> lock(m_lock);
+	return m_eof && m_ready.empty();
+}
+
+bool spike3_video_decoder::push_ready(picture &&p, uint64_t generation)
+{
+	std::unique_lock<std::mutex> lock(m_lock);
+	for (;;) {
+		if (m_stop || m_reset_requested || generation != m_generation) return false;
+		if (m_ready.size() < MAX_READY_PICTURES) {
+			m_ready.push_back(std::move(p));
+			m_cv.notify_all();
+			return true;
+		}
+		m_cv.wait(lock);
+	}
+}
+
+void spike3_video_decoder::worker_main()
+{
+	for (;;) {
+		command cmd;
+		uint64_t generation = 0;
+		{
+			std::unique_lock<std::mutex> lock(m_lock);
+			m_cv.wait(lock, [this] { return m_stop || m_reset_requested || !m_queue.empty(); });
+			if (m_stop) break;
+			if (m_reset_requested) {
+				m_reset_requested = false;
+				m_queue.clear();
+				m_ready.clear();
+				m_eof = false;
+				lock.unlock();
+				if (m_ctx) ff().flush_buffers(m_ctx);
+				lock.lock();
+				m_reset_acked = true;
+				m_cv.notify_all();
+				continue;
+			}
+			cmd = std::move(m_queue.front());
+			m_queue.pop_front();
+			generation = m_generation;
+		}
+		if (cmd.flush) process_flush(generation);
+		else process_packet(cmd, generation);
+	}
+}
+
+void spike3_video_decoder::process_packet(const command &cmd, uint64_t generation)
+{
+	if (!m_open) return;
 	const ff_system &a = ff();
 	// the container's length-prefixed NAL units to Annex B, the parameter sets in front
 	m_annexb = m_param;
 	static const uint8_t start[4] = { 0, 0, 0, 1 };
+	const uint8_t *data = cmd.data.data();
+	const size_t size = cmd.data.size();
 	for (size_t at = 0; at + m_nal_len <= size;) {
 		uint32_t len = 0;
 		for (uint32_t k = 0; k < m_nal_len; k++) len = (len << 8) | data[at + k];
@@ -398,55 +521,61 @@ void spike3_video_decoder::send(const uint8_t *data, size_t size, int64_t pts)
 	if (a.new_packet(m_pkt, int(m_annexb.size())) < 0) return;
 	void *dst = field<void *>(m_pkt, PKT_DATA);
 	if (dst && !m_annexb.empty()) std::memcpy(dst, m_annexb.data(), m_annexb.size());
-	set_field<int64_t>(m_pkt, PKT_PTS, pts);
+	set_field<int64_t>(m_pkt, PKT_PTS, cmd.pts);
 	set_field<int64_t>(m_pkt, PKT_DTS, NO_PTS);
 	set_field<int>(m_pkt, PKT_STREAM_INDEX, 0);
 	// frame threads hold a few pictures in flight: when the decoder's queue is full the send is
 	// refused (EAGAIN) and the same packet goes again once a picture has come out
 	int r = a.send_packet(m_ctx, m_pkt);
-	for (int tries = 0; r == -11 && tries < 8; tries++) { // -11 = AVERROR(EAGAIN)
-		drain(false);
+	for (int tries = 0; r == AVERROR_EAGAIN && tries < 8; tries++) {
+		if (!drain(false, generation)) { a.packet_unref(m_pkt); return; }
 		r = a.send_packet(m_ctx, m_pkt);
 	}
 	a.packet_unref(m_pkt);
-	drain(false);
+	drain(false, generation);
 }
 
-void spike3_video_decoder::flush()
+void spike3_video_decoder::process_flush(uint64_t generation)
 {
 	if (!m_open) return;
 	const ff_system &a = ff();
-	if (!m_draining) { a.send_packet(m_ctx, nullptr); m_draining = true; }
-	drain(true);
-	m_flushed = true;
+	a.send_packet(m_ctx, nullptr);
+	const bool ok = drain(true, generation);
+	if (!ok) return;
+	std::lock_guard<std::mutex> lock(m_lock);
+	if (generation == m_generation && !m_reset_requested) {
+		m_eof = true;
+		m_flushed = true;
+	}
+	m_cv.notify_all();
 }
 
-void spike3_video_decoder::reset()
-{
-	if (!m_open) return;
-	ff().flush_buffers(m_ctx);
-	m_pending.clear();
-	m_draining = false;
-	m_flushed = false;
-}
-
-void spike3_video_decoder::receive(std::vector<picture> &out)
-{
-	for (auto &p : m_pending) out.push_back(std::move(p));
-	m_pending.clear();
-}
-
-// The pictures the decoder has ready, into m_pending
-void spike3_video_decoder::drain(bool)
+// The pictures the decoder has ready, into m_ready
+bool spike3_video_decoder::drain(bool closing, uint64_t generation)
 {
 	const ff_system &a = ff();
-	while (a.receive_frame(m_ctx, m_frame) == 0) {
+	int idle = 0;
+	for (;;) {
+		{
+			std::lock_guard<std::mutex> lock(m_lock);
+			if (m_stop || m_reset_requested || generation != m_generation) return false;
+		}
+		const int r = a.receive_frame(m_ctx, m_frame);
+		if (r != 0) {
+			if (closing && r == AVERROR_EAGAIN && idle++ < 100) {
+				std::this_thread::sleep_for(std::chrono::milliseconds(1));
+				continue;
+			}
+			break;
+		}
 		picture p;
 		if (m_pool) p.rgba = m_pool->recycle();
 		convert(m_frame, p);
-		if (p.width) m_pending.push_back(std::move(p));
+		const bool ok = p.width ? push_ready(std::move(p), generation) : true;
 		a.frame_unref(m_frame);
+		if (!ok) return false;
 	}
+	return true;
 }
 
 // One decoded AVFrame as RGBA: planar yuv420p/yuvj420p, or nv12, BT.601 studio range (the board's
@@ -466,8 +595,9 @@ void spike3_video_decoder::convert(void *frame, picture &out)
 	out.pts = field<int64_t>(frame, FRAME_PTS);
 	// A 1080p clip's picture at half size (960x540, each pixel the average of its 2x2 block): the
 	// host's work per picture - the conversion, the buffer, the texture upload - is a quarter of the
-	// full picture's, and the scene samples the texture scaled to the panel all the same
-	if (planar && w >= 1280 && h >= 720 && !(w & 1) && !(h & 1)) {
+	// full picture's, and the scene samples the texture scaled to the panel all the same. Both planar
+	// 4:2:0 and NV12 take this path, with an SSE2 conversion like the full-size one.
+	if ((planar || nv12) && w >= 1280 && h >= 720 && !(w & 1) && !(h & 1)) {
 		const int ow = w / 2, oh = h / 2;
 		out.width = uint32_t(ow);
 		out.height = uint32_t(oh);
@@ -478,11 +608,70 @@ void spike3_video_decoder::convert(void *frame, picture &out)
 		for (int oy = 0; oy < oh; oy++) {
 			const uint8_t *y0 = plane[0] + size_t(oy * 2) * stride[0];
 			const uint8_t *y1 = y0 + stride[0];
-			const uint8_t *u = plane[1] + size_t(oy) * stride[1];
-			const uint8_t *v = plane[2] + size_t(oy) * stride[2];
-			for (int ox = 0; ox < ow; ox++, out_row += 4) {
+			const uint8_t *urow = plane[1] + size_t(oy) * stride[1];
+			const uint8_t *vrow = planar ? plane[2] + size_t(oy) * stride[2] : nullptr;
+			int ox = 0;
+#ifdef SPIKE3_HAVE_SSE2
+			{
+				const __m128i zero = _mm_setzero_si128();
+				const __m128i sixteen = _mm_set1_epi16(16), off = _mm_set1_epi16(128);
+				const __m128i k298 = _mm_set1_epi32(298), k409 = _mm_set1_epi32(409), k100 = _mm_set1_epi32(100);
+				const __m128i k208 = _mm_set1_epi32(208), k516 = _mm_set1_epi32(516), ones = _mm_set1_epi16(1);
+				const __m128i round = _mm_set1_epi32(128);
+				const __m128i ff = _mm_set1_epi8(char(0xff));
+				// Exact 32-bit products and rounding, matching the scalar path's bytes
+				auto mul32lo = [](__m128i v, __m128i k) {
+					return _mm_madd_epi16(_mm_unpacklo_epi16(v, _mm_srai_epi16(v, 15)), k);
+				};
+				auto mul32hi = [](__m128i v, __m128i k) {
+					return _mm_madd_epi16(_mm_unpackhi_epi16(v, _mm_srai_epi16(v, 15)), k);
+				};
+				for (; ox + 8 <= ow; ox += 8, out_row += 32) {
+					const __m128i a0 = _mm_loadu_si128(reinterpret_cast<const __m128i *>(y0 + 2 * ox));
+					const __m128i a1 = _mm_loadu_si128(reinterpret_cast<const __m128i *>(y1 + 2 * ox));
+					const __m128i s0lo = _mm_madd_epi16(_mm_unpacklo_epi8(a0, zero), ones);
+					const __m128i s0hi = _mm_madd_epi16(_mm_unpackhi_epi8(a0, zero), ones);
+					const __m128i s1lo = _mm_madd_epi16(_mm_unpacklo_epi8(a1, zero), ones);
+					const __m128i s1hi = _mm_madd_epi16(_mm_unpackhi_epi8(a1, zero), ones);
+					const __m128i two = _mm_set1_epi32(2);
+					const __m128i sumlo = _mm_srli_epi32(_mm_add_epi32(_mm_add_epi32(s0lo, s1lo), two), 2);
+					const __m128i sumhi = _mm_srli_epi32(_mm_add_epi32(_mm_add_epi32(s0hi, s1hi), two), 2);
+					const __m128i y16 = _mm_packs_epi32(sumlo, sumhi);
+					__m128i u16, v16;
+					if (planar) {
+						u16 = _mm_sub_epi16(_mm_unpacklo_epi8(_mm_loadl_epi64(reinterpret_cast<const __m128i *>(urow + ox)), zero), off);
+						v16 = _mm_sub_epi16(_mm_unpacklo_epi8(_mm_loadl_epi64(reinterpret_cast<const __m128i *>(vrow + ox)), zero), off);
+					} else {
+						const __m128i uv = _mm_loadu_si128(reinterpret_cast<const __m128i *>(urow + 2 * ox));
+						u16 = _mm_sub_epi16(_mm_and_si128(uv, _mm_set1_epi16(0x00ff)), off);
+						v16 = _mm_sub_epi16(_mm_srli_epi16(uv, 8), off);
+					}
+					const __m128i c = _mm_subs_epu16(y16, sixteen);
+					const __m128i c_lo = mul32lo(c, k298), c_hi = mul32hi(c, k298);
+					const __m128i e409_lo = mul32lo(v16, k409), e409_hi = mul32hi(v16, k409);
+					const __m128i d100_lo = mul32lo(u16, k100), d100_hi = mul32hi(u16, k100);
+					const __m128i e208_lo = mul32lo(v16, k208), e208_hi = mul32hi(v16, k208);
+					const __m128i d516_lo = mul32lo(u16, k516), d516_hi = mul32hi(u16, k516);
+					const __m128i r_lo = _mm_srai_epi32(_mm_add_epi32(_mm_add_epi32(c_lo, e409_lo), round), 8);
+					const __m128i r_hi = _mm_srai_epi32(_mm_add_epi32(_mm_add_epi32(c_hi, e409_hi), round), 8);
+					const __m128i g_lo = _mm_srai_epi32(_mm_add_epi32(_mm_sub_epi32(_mm_sub_epi32(c_lo, d100_lo), e208_lo), round), 8);
+					const __m128i g_hi = _mm_srai_epi32(_mm_add_epi32(_mm_sub_epi32(_mm_sub_epi32(c_hi, d100_hi), e208_hi), round), 8);
+					const __m128i b_lo = _mm_srai_epi32(_mm_add_epi32(_mm_add_epi32(c_lo, d516_lo), round), 8);
+					const __m128i b_hi = _mm_srai_epi32(_mm_add_epi32(_mm_add_epi32(c_hi, d516_hi), round), 8);
+					const __m128i r8 = _mm_packus_epi16(_mm_packs_epi32(r_lo, r_hi), _mm_packs_epi32(r_lo, r_hi));
+					const __m128i g8 = _mm_packus_epi16(_mm_packs_epi32(g_lo, g_hi), _mm_packs_epi32(g_lo, g_hi));
+					const __m128i b8 = _mm_packus_epi16(_mm_packs_epi32(b_lo, b_hi), _mm_packs_epi32(b_lo, b_hi));
+					const __m128i rg = _mm_unpacklo_epi8(r8, g8), ba = _mm_unpacklo_epi8(b8, ff);
+					_mm_storeu_si128(reinterpret_cast<__m128i *>(out_row), _mm_unpacklo_epi16(rg, ba));
+					_mm_storeu_si128(reinterpret_cast<__m128i *>(out_row + 16), _mm_unpackhi_epi16(rg, ba));
+				}
+			}
+#endif
+			for (; ox < ow; ox++, out_row += 4) {
 				const int yv = (int(y0[2 * ox]) + int(y0[2 * ox + 1]) + int(y1[2 * ox]) + int(y1[2 * ox + 1]) + 2) >> 2;
-				const int c = std::max(0, yv - 16), d = int(u[ox]) - 128, e = int(v[ox]) - 128;
+				const int u = nv12 ? urow[2 * ox] : urow[ox];
+				const int v = nv12 ? urow[2 * ox + 1] : vrow[ox];
+				const int c = std::max(0, yv - 16), d = u - 128, e = v - 128;
 				const int r = (298 * c + 409 * e + 128) >> 8;
 				const int g = (298 * c - 100 * d - 208 * e + 128) >> 8;
 				const int b = (298 * c + 516 * d + 128) >> 8;
@@ -553,8 +742,23 @@ void spike3_video_decoder::convert(void *frame, picture &out)
 
 // ---------------------------------------------------------------- the published pictures
 
+size_t spike3_video_frames::size() const
+{
+	std::lock_guard<std::mutex> lock(m_lock);
+	return m_frames.size();
+}
+
+void spike3_video_frames::clear()
+{
+	std::lock_guard<std::mutex> lock(m_lock);
+	m_retired.clear();
+	m_frames.clear();
+	m_next_fd = FD_BASE;
+}
+
 uint32_t spike3_video_frames::publish(std::vector<uint8_t> &&pixels, uint32_t width, uint32_t height, uint32_t stride, uint32_t fourcc)
 {
+	std::lock_guard<std::mutex> lock(m_lock);
 	const uint32_t fd = m_next_fd++;
 	auto f = std::make_shared<frame>();
 	f->width = width; f->height = height; f->stride = stride; f->fourcc = fourcc;
@@ -565,23 +769,26 @@ uint32_t spike3_video_frames::publish(std::vector<uint8_t> &&pixels, uint32_t wi
 
 std::shared_ptr<const spike3_video_frames::frame> spike3_video_frames::find(uint32_t fd) const
 {
+	std::lock_guard<std::mutex> lock(m_lock);
 	auto it = m_frames.find(fd);
 	return it == m_frames.end() ? nullptr : it->second;
 }
 
 void spike3_video_frames::release(uint32_t fd)
 {
+	std::lock_guard<std::mutex> lock(m_lock);
 	auto it = m_frames.find(fd);
 	if (it == m_frames.end()) return;
 	// Keep up to four retired pictures. An EGL image can outlive its dma-buf
 	// descriptor, so only reuse storage after the last image has let go.
-	if (m_retired.size() < 4 && it->second->pixels.capacity() <= 4 * 1024 * 1024)
+	if (m_retired.size() < 4 && it->second->pixels.capacity() <= 8 * 1024 * 1024)
 		m_retired.push_back(std::move(it->second));
 	m_frames.erase(it);
 }
 
 std::vector<uint8_t> spike3_video_frames::recycle()
 {
+	std::lock_guard<std::mutex> lock(m_lock);
 	for (auto it = m_retired.begin(); it != m_retired.end(); ++it) {
 		if (it->use_count() != 1) continue;
 		auto pixels = std::move((*it)->pixels);

@@ -44,6 +44,14 @@ constexpr int32_t AVERROR_EOF = -541478725, AVERROR_EAGAIN = -11, AVERROR_ENOENT
 constexpr uint32_t FOURCC_ABGR8888 = 0x34324241; // DRM_FORMAT_ABGR8888: bytes r,g,b,a
 constexpr int64_t NO_PTS = INT64_MIN;
 constexpr int CODEC_ID_H264 = 27, CODEC_ID_HEVC = 173;
+constexpr size_t CLIP_CACHE_MAX_BYTES = 320u << 20;
+
+uint64_t content_hash(const std::vector<uint8_t> &bytes)
+{
+	uint64_t h = 1469598103934665603ull;
+	for (uint8_t b : bytes) { h ^= b; h *= 1099511628211ull; }
+	return h ^ (uint64_t(bytes.size()) * 0x9e3779b97f4a7c15ull);
+}
 
 } // anonymous namespace
 
@@ -59,12 +67,27 @@ struct spike3_video_libs::impl
 	std::map<uint64_t, std::string> codec_names; // AVCodec guest object -> "h264"/"hevc"
 	uint64_t codec_h264 = 0, codec_hevc = 0, hw_config = 0;
 
+	// A clip decoded once to its half-size RGBA pictures, so its next loop replays them without
+	// decoding or converting again
+	struct clip_cache
+	{
+		uint64_t key = 0;
+		size_t samples = 0, bytes = 0;
+		bool complete = false, recording_disabled = false;
+		std::vector<spike3_video_decoder::picture> frames;
+	};
+	std::map<uint64_t, std::shared_ptr<clip_cache>> clip_caches;
+	std::map<uint64_t, uint64_t> par_clip; // AVCodecParameters guest pointer -> clip key
+	std::map<uint64_t, uint64_t> ctx_clip; // AVCodecContext guest pointer -> clip key
+	size_t clip_cache_bytes = 0;
+
 	struct format_state
 	{
 		std::vector<uint8_t> file;
 		spike3_mp4 mp4;
 		size_t next = 0;
 		bool drained = false;
+		uint64_t clip_key = 0, par_guest = 0;
 	};
 	// Custom AVIOContext supplied by the game. libavformat 59 keeps pb at
 	// AVFormatContext+32. Read on the calling guest thread via its read_packet
@@ -111,6 +134,7 @@ struct spike3_video_libs::impl
 			return;
 		}
 		const spike3_mp4 &m = st.mp4;
+		st.clip_key = content_hash(st.file);
 		// the one video stream and its codec parameters, in guest memory
 		const uint64_t stream = c.hle().alloc(256, 16), par = c.hle().alloc(192, 16), array = c.hle().alloc(16, 16);
 		s.put<uint64_t>(c, array, 0, stream);
@@ -134,6 +158,14 @@ struct spike3_video_libs::impl
 			s.put<int32_t>(c, stream, at + 4, fden);
 		}
 		s.put<uint64_t>(c, stream, ST_CODECPAR, par);
+		st.par_guest = par;
+		s.par_clip[par] = st.clip_key;
+		auto &cache = s.clip_caches[st.clip_key];
+		if (!cache) {
+			cache = std::make_shared<impl::clip_cache>();
+			cache->key = st.clip_key;
+			cache->samples = m.samples.size();
+		}
 		s.put<int32_t>(c, stream, ST_PTS_WRAP_BITS, 33);
 		s.put<int32_t>(c, par, PAR_TYPE, 0); // AVMEDIA_TYPE_VIDEO
 		s.put<int32_t>(c, par, PAR_ID, m.codec_id);
@@ -164,7 +196,20 @@ struct spike3_video_libs::impl
 		std::unique_ptr<spike3_video_decoder> dec;
 		std::vector<spike3_video_decoder::picture> pending;
 		bool opened = false, draining = false;
+		uint64_t clip_key = 0;
+		std::shared_ptr<clip_cache> replay; // complete cache this decoder serves
+		size_t replay_next = 0;
+		bool replay_started = false;
+		std::shared_ptr<clip_cache> record; // cache being filled by this decoder
 	};
+
+	void clear_record(decoder_state &d)
+	{
+		if (!d.record || d.record->complete) return;
+		clip_cache_bytes -= d.record->bytes;
+		d.record->bytes = 0;
+		d.record->frames.clear();
+	}
 	std::map<uint64_t, decoder_state> decoders; // by AVCodecContext guest pointer
 	std::vector<std::pair<uint64_t, uint64_t>> desc_pool; // freed (descriptor, AVBufferRef) guest objects
 	std::map<uint64_t, size_t> packet_caps;     // guest packet data address -> its capacity
@@ -234,6 +279,10 @@ void spike3_video_libs::start(std::function<void (const std::string &)> log,
 	s.codec_h264 = s.codec_hevc = s.hw_config = 0;
 	s.formats.clear();
 	s.decoders.clear();
+	s.clip_caches.clear();
+	s.par_clip.clear();
+	s.ctx_clip.clear();
+	s.clip_cache_bytes = 0;
 	s.desc_pool.clear();
 	s.streams.clear();
 	s.allocations.clear();
@@ -330,6 +379,8 @@ void spike3_video_libs::start(std::function<void (const std::string &)> log,
 			// (AVCodecContext *ctx, const AVCodecParameters *par)
 			const uint64_t ctx = c.x(0), par = c.x(1);
 			if (!ctx || !par) { c.ret(int64_t(AVERROR_ENOENT)); return; }
+			auto pc = s.par_clip.find(par);
+			if (pc != s.par_clip.end()) s.ctx_clip[ctx] = pc->second;
 			s.put<int32_t>(c, ctx, CTX_CODEC_TYPE, s.get<int32_t>(c, par, PAR_TYPE));
 			s.put<int32_t>(c, ctx, CTX_CODEC_ID, s.get<int32_t>(c, par, PAR_ID));
 			s.put<uint32_t>(c, ctx, CTX_CODEC_TAG, s.get<uint32_t>(c, par, PAR_TAG));
@@ -354,7 +405,6 @@ void spike3_video_libs::start(std::function<void (const std::string &)> log,
 			const uint64_t ctx = c.x(0), codec = c.x(1);
 			if (!ctx) { c.ret(int64_t(AVERROR_ENOENT)); return; }
 			impl::decoder_state &d = s.decoders[ctx];
-			d.dec = std::make_unique<spike3_video_decoder>();
 			int32_t codec_id = s.get<int32_t>(c, ctx, CTX_CODEC_ID);
 			if (codec_id != CODEC_ID_H264 && codec_id != CODEC_ID_HEVC) {
 				auto it = s.codec_names.find(codec);
@@ -368,10 +418,54 @@ void spike3_video_libs::start(std::function<void (const std::string &)> log,
 				c.mem().read(ed, extra.data(), extra.size());
 			}
 			const uint32_t w = uint32_t(s.get<int32_t>(c, ctx, CTX_WIDTH)), h = uint32_t(s.get<int32_t>(c, ctx, CTX_HEIGHT));
+			auto cc = s.ctx_clip.find(ctx);
+			if (cc != s.ctx_clip.end()) d.clip_key = cc->second;
+			if (!d.clip_key) {
+				// No parameters_to_context match: the stream whose codec record this context copies
+				uint64_t match = 0;
+				int matches = 0;
+				for (const auto &entry : s.formats) {
+					const spike3_mp4 &m = entry.second.mp4;
+					if (m.codec_id == codec_id && m.width == w && m.height == h && m.extradata == extra) {
+						match = entry.second.clip_key;
+						if (++matches > 1) break;
+					}
+				}
+				if (matches == 1) d.clip_key = match;
+			}
+			auto ci = s.clip_caches.find(d.clip_key);
+			std::shared_ptr<impl::clip_cache> cache = ci != s.clip_caches.end() ? ci->second : nullptr;
+			if (cache && cache->complete && !cache->frames.empty()) {
+				d.replay = cache;
+				d.replay_next = 0;
+				d.replay_started = false;
+				d.pending.clear();
+				d.draining = false;
+				d.record.reset();
+				d.dec.reset();
+				s.note("video: cached clip replayed (" + std::to_string(cache->frames.size()) + " pictures)");
+				s.put<uint64_t>(c, ctx, CTX_CODEC, codec);
+				s.put<int32_t>(c, ctx, CTX_PIX_FMT, PIX_DRM_PRIME);
+				if (codec_id) s.put<int32_t>(c, ctx, CTX_CODEC_ID, codec_id);
+				c.ret(0);
+				return;
+			}
+			d.replay.reset();
+			d.replay_next = 0;
+			d.replay_started = false;
+			d.dec = std::make_unique<spike3_video_decoder>();
 			if (!d.opened) { s.note("video: " + spike3_video_decoder::available()); d.opened = true; }
 			d.dec->set_pool(s.frames);
 			d.dec->open(codec_id, w, h, extra.empty() ? nullptr : extra.data(), extra.size());
 			d.draining = false;
+			if (cache && !cache->recording_disabled && s.clip_cache_bytes < CLIP_CACHE_MAX_BYTES) {
+				if (!cache->complete && !cache->frames.empty()) {
+					s.clip_cache_bytes -= cache->bytes;
+					cache->bytes = 0;
+					cache->frames.clear();
+				}
+				d.record = cache;
+			}
 			s.put<uint64_t>(c, ctx, CTX_CODEC, codec);
 			s.put<int32_t>(c, ctx, CTX_PIX_FMT, PIX_DRM_PRIME);
 			if (codec_id) s.put<int32_t>(c, ctx, CTX_CODEC_ID, codec_id);
@@ -380,7 +474,7 @@ void spike3_video_libs::start(std::function<void (const std::string &)> log,
 		{ "avcodec_send_packet", [&s](call &c) {
 			// (AVCodecContext *ctx, const AVPacket *pkt): NULL (or an empty packet) ends the stream
 			auto it = s.decoders.find(c.x(0));
-			if (it == s.decoders.end() || !it->second.dec) { c.ret(int64_t(AVERROR_ENOENT)); return; }
+			if (it == s.decoders.end() || (!it->second.dec && !it->second.replay)) { c.ret(int64_t(AVERROR_ENOENT)); return; }
 			impl::decoder_state &d = it->second;
 			const uint64_t data = c.x(1) ? s.get<uint64_t>(c, c.x(1), PKT_DATA) : 0;
 			const int32_t size = c.x(1) ? s.get<int32_t>(c, c.x(1), PKT_SIZE) : 0;
@@ -389,30 +483,74 @@ void spike3_video_libs::start(std::function<void (const std::string &)> log,
 				// emptied packet at the end of a clip, and waits on receive_frame for AVERROR_EOF)
 				if (!d.draining) {
 					d.draining = true;
-					d.dec->flush();
-					d.dec->receive(d.pending);
+					if (d.replay) {
+						while (d.replay_next < d.replay->frames.size()) d.pending.push_back(d.replay->frames[d.replay_next++]);
+					} else if (d.dec) {
+						d.dec->flush();
+						d.dec->receive(d.pending);
+					}
 				}
 				c.ret(0);
 				return;
 			}
 			const int64_t pts = s.get<int64_t>(c, c.x(1), PKT_PTS);
+			if (d.replay) {
+				if (!d.replay_started) {
+					d.replay_started = true;
+					const auto &frames = d.replay->frames;
+					if (!frames.empty() && pts > frames.front().pts) {
+						size_t at = 0;
+						while (at < frames.size() && frames[at].pts < pts) ++at;
+						d.replay_next = at;
+					}
+				}
+				if (d.replay_next < d.replay->frames.size()) d.pending.push_back(d.replay->frames[d.replay_next++]);
+				c.ret(0);
+				return;
+			}
 			const uint8_t *bytes = static_cast<const uint8_t *>(c.mem().host(data, uint64_t(size), false));
-			if (bytes) d.dec->send(bytes, size_t(size), pts);
-			d.dec->receive(d.pending);
+			if (bytes && d.dec) d.dec->send(bytes, size_t(size), pts);
+			if (d.dec) d.dec->receive(d.pending);
 			c.ret(0);
 		} },
 		{ "avcodec_receive_frame", [&s](call &c) {
 			// (AVCodecContext *ctx, AVFrame *frame): a decoded picture as a DRM prime frame (a descriptor
 			// with the sentinel dma-buf number the EGL layer maps to the pixels)
 			auto it = s.decoders.find(c.x(0));
-			if (it == s.decoders.end() || !it->second.dec) { c.ret(int64_t(AVERROR_ENOENT)); return; }
+			if (it == s.decoders.end() || (!it->second.dec && !it->second.replay)) { c.ret(int64_t(AVERROR_ENOENT)); return; }
 			impl::decoder_state &d = it->second;
 			const uint64_t frame = c.x(1);
 			if (!frame) { c.ret(int64_t(AVERROR_ENOENT)); return; }
 			s.unref_frame(c, frame);
-			if (d.pending.empty()) { c.ret(d.draining ? int64_t(AVERROR_EOF) : int64_t(AVERROR_EAGAIN)); return; }
+			if (d.dec) d.dec->receive(d.pending);
+			if (d.pending.empty()) {
+				if (d.draining && (d.replay || !d.dec || d.dec->finished())) {
+					if (d.record && !d.record->complete && d.record->samples && d.record->frames.size() == d.record->samples) {
+						d.record->complete = true;
+						s.note("video: clip cached (" + std::to_string(d.record->frames.size()) + " pictures)");
+					}
+					c.ret(int64_t(AVERROR_EOF));
+				} else {
+					c.ret(int64_t(AVERROR_EAGAIN));
+				}
+				return;
+			}
 			spike3_video_decoder::picture pic = std::move(d.pending.front());
 			d.pending.erase(d.pending.begin());
+			if (d.record && !d.record->complete && !pic.rgba.empty()) {
+				const size_t bytes = pic.rgba.size();
+				if (d.record->samples && d.record->frames.size() < d.record->samples && s.clip_cache_bytes + bytes <= CLIP_CACHE_MAX_BYTES) {
+					d.record->frames.push_back(pic);
+					d.record->bytes += bytes;
+					s.clip_cache_bytes += bytes;
+				} else {
+					d.record->recording_disabled = true;
+					s.clip_cache_bytes -= d.record->bytes;
+					d.record->bytes = 0;
+					d.record->frames.clear();
+					d.record.reset();
+				}
+			}
 			const uint32_t fd = s.frames ? s.frames->publish(std::move(pic.rgba), pic.width, pic.height, pic.stride, FOURCC_ABGR8888) : 0;
 			uint64_t desc = 0, ref = 0;
 			if (!s.desc_pool.empty()) {
@@ -447,10 +585,16 @@ void spike3_video_libs::start(std::function<void (const std::string &)> log,
 		} },
 		{ "avcodec_flush_buffers", [&s](call &c) {
 			auto it = s.decoders.find(c.x(0));
-			if (it != s.decoders.end() && it->second.dec) {
-				it->second.dec->reset();
-				it->second.pending.clear();
-				it->second.draining = false;
+			if (it != s.decoders.end()) {
+				impl::decoder_state &d = it->second;
+				if (d.dec) d.dec->reset();
+				if (d.replay) { d.replay_next = 0; d.replay_started = false; }
+				d.pending.clear();
+				d.draining = false;
+				if (d.record) {
+					s.clear_record(d);
+					d.record.reset();
+				}
 			}
 			c.ret(0);
 		} },
@@ -458,7 +602,14 @@ void spike3_video_libs::start(std::function<void (const std::string &)> log,
 			// (AVCodecContext **ctx)
 			if (c.x(0)) {
 				const uint64_t ctx = s.get<uint64_t>(c, c.x(0), 0);
-				if (ctx) s.decoders.erase(ctx);
+				if (ctx) {
+					auto it = s.decoders.find(ctx);
+					if (it != s.decoders.end()) {
+						if (it->second.record && !it->second.record->complete) s.clear_record(it->second);
+						s.decoders.erase(it);
+					}
+					s.ctx_clip.erase(ctx);
+				}
 				s.put<uint64_t>(c, c.x(0), 0, 0);
 			}
 			c.ret(0);
@@ -605,12 +756,25 @@ void spike3_video_libs::start(std::function<void (const std::string &)> log,
 			// (AVFormatContext **s)
 			if (c.x(0)) {
 				const uint64_t fmt = s.get<uint64_t>(c, c.x(0), 0);
-				if (fmt) s.formats.erase(fmt);
+				if (fmt) {
+					auto it = s.formats.find(fmt);
+					if (it != s.formats.end()) {
+						if (it->second.par_guest) s.par_clip.erase(it->second.par_guest);
+						s.formats.erase(it);
+					}
+				}
 				s.put<uint64_t>(c, c.x(0), 0, 0);
 			}
 			c.ret(0);
 		} },
-		{ "avformat_free_context", [&s](call &c) { s.formats.erase(c.x(0)); c.ret(0); } },
+		{ "avformat_free_context", [&s](call &c) {
+			auto it = s.formats.find(c.x(0));
+			if (it != s.formats.end()) {
+				if (it->second.par_guest) s.par_clip.erase(it->second.par_guest);
+				s.formats.erase(it);
+			}
+			c.ret(0);
+		} },
 		{ "avio_seek", [](call &c) { c.ret(int64_t(-1)); } },
 	};
 }

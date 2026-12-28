@@ -23,10 +23,14 @@
 
 #pragma once
 
+#include <condition_variable>
 #include <cstdint>
+#include <deque>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 // The pictures the decoder published and the EGL layer may still hold
@@ -47,10 +51,11 @@ public:
 	std::shared_ptr<const frame> find(uint32_t fd) const;
 	// The AVFrame's reference is gone: the picture can be freed once no image holds it
 	void release(uint32_t fd);
-	size_t size() const { return m_frames.size(); }
+	size_t size() const;
 	std::vector<uint8_t> recycle();
-	void clear() { m_retired.clear(); m_frames.clear(); m_next_fd = FD_BASE; }
+	void clear();
 private:
+	mutable std::mutex m_lock;
 	std::map<uint32_t, std::shared_ptr<frame>> m_frames;
 	std::vector<std::shared_ptr<frame>> m_retired;
 	uint32_t m_next_fd = FD_BASE;
@@ -94,15 +99,23 @@ public:
 	bool is_open() const { return m_ctx != nullptr; }
 	// One sample (as the container holds it: length-prefixed NAL units; the extradata says how)
 	void send(const uint8_t *data, size_t size, int64_t pts);
-	// The pictures the decoder has ready, in display order, RGBA
+	// The pictures the decoder has ready, in display order, RGBA (non-blocking)
 	void receive(std::vector<picture> &out);
 	void set_pool(spike3_video_frames *pool) { m_pool = pool; }
-	// The end of the stream: the pictures it still holds come out
+	// The end of the stream: the pictures it still holds come out (asynchronously)
 	void flush();
 	// A seek: forget everything sent; the next sample must be a key frame
 	void reset();
+	// True once flush() has been processed and all its pictures were handed to receive()
+	bool finished() const;
 
 private:
+	struct command
+	{
+		bool flush = false;
+		std::vector<uint8_t> data;
+		int64_t pts = 0;
+	};
 	spike3_video_frames *m_pool = nullptr;
 	void *m_ctx = nullptr, *m_pkt = nullptr, *m_frame = nullptr;
 	bool m_open = false, m_draining = false, m_flushed = false;
@@ -110,6 +123,19 @@ private:
 	std::vector<uint8_t> m_param;   // the avcC/hvcC parameter sets as Annex B, before each sample
 	std::vector<uint8_t> m_annexb;  // the sample being sent, as Annex B
 	uint32_t m_nal_len = 4;         // the container's NAL length field size
-	void drain(bool closing);
+
+	mutable std::mutex m_lock;
+	std::condition_variable m_cv;
+	std::thread m_worker;
+	std::deque<command> m_queue;    // packets waiting for the decoder worker
+	std::vector<picture> m_ready;   // pictures decoded and waiting for receive()
+	bool m_stop = false, m_reset_requested = false, m_reset_acked = false, m_eof = false;
+	uint64_t m_generation = 0;
+
+	void worker_main();
+	void process_packet(const command &cmd, uint64_t generation);
+	void process_flush(uint64_t generation);
+	bool push_ready(picture &&p, uint64_t generation);
+	bool drain(bool closing, uint64_t generation);
 	void convert(void *frame, picture &out);
 };

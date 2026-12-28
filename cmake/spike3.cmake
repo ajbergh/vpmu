@@ -64,9 +64,10 @@ function(_pinmame_spike3_add_libraries reference_target)
    foreach(_s IN LISTS _PINMAME_SPIKE3_SOURCES)
       list(APPEND _srcs ${_PINMAME_SPIKE3_LIST_DIR}/../${_s})
    endforeach()
+   find_package(Threads REQUIRED)
    add_library(spike3 OBJECT ${_srcs})
    target_include_directories(spike3 BEFORE PRIVATE ${_PINMAME_SPIKE3_LIST_DIR}/../src/spike3)
-   target_link_libraries(spike3 PRIVATE dynarmic)
+   target_link_libraries(spike3 PUBLIC dynarmic Threads::Threads)
    set_target_properties(spike3 PROPERTIES
       CXX_STANDARD 20
       CXX_STANDARD_REQUIRED ON
@@ -84,7 +85,7 @@ function(_pinmame_spike3_add_libraries reference_target)
    add_executable(spike3boot EXCLUDE_FROM_ALL ${_PINMAME_SPIKE3_LIST_DIR}/../src/spike3/spike3_boot.cpp
       ${_PINMAME_SPIKE3_LIST_DIR}/../src/spike2/spike2_crypto.cpp $<TARGET_OBJECTS:spike3>)
    target_include_directories(spike3boot BEFORE PRIVATE ${_PINMAME_SPIKE3_LIST_DIR}/../src/spike3)
-   target_link_libraries(spike3boot PRIVATE dynarmic)
+   target_link_libraries(spike3boot PRIVATE dynarmic Threads::Threads)
    set_target_properties(spike3boot PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
    if(MSVC)
       target_compile_options(spike3boot PRIVATE /GR /EHsc /W3 /bigobj /Zc:__cplusplus)

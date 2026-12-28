@@ -314,6 +314,8 @@ bool spike3_gl::start(const display_config &cfg, std::function<void (const std::
 	s.cfg = cfg;
 	s.video = cfg.video_frames;
 	s.log_fn = std::move(log);
+	s.video_textures.clear();
+	s.bound_2d.clear();
 	s.host = s.start_host();
 	s.drm.on_show([&s](uint32_t crtc, uint32_t fb, bool page_flip, uint64_t now_ns) { s.present(crtc, fb, page_flip, now_ns); });
 	return s.host;

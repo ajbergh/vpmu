@@ -31,8 +31,10 @@ void spike3_gl::impl::add_gles_objects(std::vector<std::pair<std::string, spike3
 	add("glDeleteTextures", [this](call &c) {
 		if (!host) return;
 		const GLuint *names = ptr_as<const GLuint>(c, c.x(1), 4 * c.x(0));
-		for (uint64_t i = 0; names && i < c.x(0); i++)
+		for (uint64_t i = 0; names && i < c.x(0); i++) {
 			for (auto &b : bos) if (b.second.texture == names[i]) b.second.texture = 0;
+			video_textures.erase(names[i]);
+		}
 		gl(c).glDeleteTextures(GLsizei(c.x(0)), names);
 	});
 	add("glCreateProgram", [this](call &c) { c.ret(host ? gl(c).glCreateProgram() : 1); });
@@ -40,7 +42,14 @@ void spike3_gl::impl::add_gles_objects(std::vector<std::pair<std::string, spike3
 	add("glDeleteProgram", [this](call &c) { if (host) gl(c).glDeleteProgram(GLuint(c.x(0))); });
 	add("glDeleteShader", [this](call &c) { if (host) gl(c).glDeleteShader(GLuint(c.x(0))); });
 	add("glDetachShader", [this](call &c) { if (host) gl(c).glDetachShader(GLuint(c.x(0)), GLuint(c.x(1))); });
-	add("glBindTexture", [this](call &c) { if (host) gl(c).glBindTexture(target_of(c.x(0)), GLuint(c.x(1))); });
+	add("glBindTexture", [this](call &c) {
+		if (!host) return;
+		host_api &a = gl(c);
+		const GLenum target = target_of(c.x(0));
+		const GLuint texture = GLuint(c.x(1));
+		a.glBindTexture(target, texture);
+		if (target == GL_TEXTURE_2D) bound_2d[host_bound.context] = texture;
+	});
 	add("glTexParameteri", [this](call &c) { if (host) gl(c).glTexParameteri(target_of(c.x(0)), GLenum(c.x(1)), GLint(c.x(2))); });
 	add("glFramebufferTexture2D", [this](call &c) {
 		if (host) gl(c).glFramebufferTexture2D(GLenum(c.x(0)), GLenum(c.x(1)), target_of(c.x(2)), GLuint(c.x(3)), GLint(c.x(4)));
@@ -48,7 +57,13 @@ void spike3_gl::impl::add_gles_objects(std::vector<std::pair<std::string, spike3
 	add("glTexImage2D", [this](call &c) {
 		// (target, level, internalformat, width, height, border, format, type, pixels)
 		if (!host) return;
-		gl(c).glTexImage2D(target_of(c.x(0)), GLint(c.x(1)), GLint(c.x(2)), GLsizei(c.x(3)), GLsizei(c.x(4)), GLint(c.x(5)), GLenum(c.x(6)), GLenum(c.x(7)), ptr(c, c.arg(8)));
+		host_api &a = gl(c);
+		const GLenum target = target_of(c.x(0));
+		if (target == GL_TEXTURE_2D) {
+			auto b = bound_2d.find(host_bound.context);
+			if (b != bound_2d.end()) video_textures.erase(b->second);
+		}
+		a.glTexImage2D(target, GLint(c.x(1)), GLint(c.x(2)), GLsizei(c.x(3)), GLsizei(c.x(4)), GLint(c.x(5)), GLenum(c.x(6)), GLenum(c.x(7)), ptr(c, c.arg(8)));
 	});
 	add("glTexSubImage2D", [this](call &c) {
 		// (target, level, xoffset, yoffset, width, height, format, type, pixels)
@@ -62,12 +77,18 @@ void spike3_gl::impl::add_gles_objects(std::vector<std::pair<std::string, spike3
 		if (format == GL_ETC1_RGB8_OES && !etc1) format = GL_COMPRESSED_RGB8_ETC2;
 		const uint64_t size = c.x(6);
 		const uint8_t *data = c.x(7) ? static_cast<const uint8_t *>(ptr(c, c.x(7), size)) : nullptr;
+		host_api &a = gl(c);
+		const GLenum target = target_of(c.x(0));
+		if (target == GL_TEXTURE_2D) {
+			auto b = bound_2d.find(host_bound.context);
+			if (b != bound_2d.end()) video_textures.erase(b->second);
+		}
 		if (format >= GL_S3TC_FIRST && format <= GL_S3TC_LAST) {
 			// Direct3D (under ANGLE) takes S3TC in whole 4x4 blocks only: it goes up decoded
 			spike2_s3tc::decode(format, data, size, uint32_t(c.x(3)), uint32_t(c.x(4)), rgba);
-			gl(c).glTexImage2D(target_of(c.x(0)), GLint(c.x(1)), GL_RGBA, GLsizei(c.x(3)), GLsizei(c.x(4)), GLint(c.x(5)), GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
+			a.glTexImage2D(target, GLint(c.x(1)), GL_RGBA, GLsizei(c.x(3)), GLsizei(c.x(4)), GLint(c.x(5)), GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
 		} else
-			gl(c).glCompressedTexImage2D(target_of(c.x(0)), GLint(c.x(1)), format, GLsizei(c.x(3)), GLsizei(c.x(4)), GLint(c.x(5)), GLsizei(size), data);
+			a.glCompressedTexImage2D(target, GLint(c.x(1)), format, GLsizei(c.x(3)), GLsizei(c.x(4)), GLint(c.x(5)), GLsizei(size), data);
 	});
 	add("glCompressedTexSubImage2D", [this](call &c) {
 		// (target, level, xoffset, yoffset, width, height, format, imageSize, data)

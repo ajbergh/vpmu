@@ -78,6 +78,10 @@ struct spike3_gl::impl
 	std::map<uint64_t, uint64_t> devices;  // gbm device -> its drm fd
 	std::map<uint64_t, image> images;      // EGLImage handle -> image
 	std::map<GLuint, uint64_t> texture_bo; // a texture made a view of a buffer object -> that buffer
+	// Textures holding video-picture storage we allocated, with its size: later pictures of the same size
+	// replace the pixels with glTexSubImage2D instead of reallocating the texture every frame
+	std::map<GLuint, std::pair<uint32_t, uint32_t>> video_textures;
+	std::map<uint64_t, GLuint> bound_2d;   // current 2D texture binding of each host context
 	uint64_t next_image = 0xdeadbeef0000ull;
 	uint32_t next_fd = 0x4000;
 	uint64_t next_sync = 0xfee70000ull;
