@@ -193,6 +193,7 @@ private:
 	std::vector<std::pair<uint64_t, uint64_t>> m_code_ranges; // every executable segment loaded, for backtraces
 	std::vector<std::unique_ptr<thread>> m_threads;
 	thread *m_current = nullptr;
+	thread *m_cpu_thread = nullptr; // thread whose live context is currently in m_cpu
 	uint32_t m_next_tid = 101;
 	block_kind m_block = block_kind::none;
 	bool m_sigreturned = false;

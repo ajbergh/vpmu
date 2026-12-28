@@ -160,6 +160,29 @@ void spike3_outputs::start(std::function<void (const std::string &)> log)
 	m_dirty_lamps.clear();
 	m_bad_led = 0;
 	m_noted.clear();
+	m_lookup_inv = nullptr;
+	m_lookup_drivers = m_lookup_lamps = 0;
+	m_driver_lookup.clear();
+	m_lamp_lookup.clear();
+}
+
+void spike3_outputs::ensure_lookup(const spike3_inventory &inv)
+{
+	if (m_lookup_inv == &inv && m_lookup_drivers == inv.drivers.size() && m_lookup_lamps == inv.lamps.size())
+		return;
+	m_lookup_inv = &inv;
+	m_lookup_drivers = inv.drivers.size();
+	m_lookup_lamps = inv.lamps.size();
+	m_driver_lookup.assign(65536, -1);
+	m_lamp_lookup.assign(65536, -1);
+	for (size_t i = 0; i < inv.drivers.size(); i++) {
+		const auto &d = inv.drivers[i];
+		if (d.node < 256 && d.bit < 256) m_driver_lookup[(uint32_t(d.node) << 8) | d.bit] = int32_t(i);
+	}
+	for (size_t i = 0; i < inv.lamps.size(); i++) {
+		const auto &d = inv.lamps[i];
+		if (d.node < 256 && d.bit < 256) m_lamp_lookup[(uint32_t(d.node) << 8) | d.bit] = int32_t(i);
+	}
 }
 
 void spike3_outputs::set_game_held(const std::vector<std::pair<uint8_t, uint8_t>> &drivers)
@@ -172,19 +195,21 @@ void spike3_outputs::set_game_held(const std::vector<std::pair<uint8_t, uint8_t>
 spike3_outputs::coil &spike3_outputs::coil_for(const spike3_inventory &inv, uint8_t slot, uint8_t index, uint64_t now_ns)
 {
 	// the board's DR index is the inventory's driver row for that board and position
-	for (const spike3_device_row &d : inv.drivers) {
-		if (d.node == slot && d.bit == index) {
-			coil &c = m_coils[(int(slot) << 8) | index];
-			if (!c.fires && !c.stops && !c.rules && !c.cleared) {
-				c.manual_id = d.manual_id;
-				c.node = d.node;
-				c.bit = d.bit;
-				c.name = d.name;
-			}
-			c.game_held = m_held_drivers.count((int(slot) << 8) | index) != 0;
-			c.last_ns = now_ns;
-			return c;
+	ensure_lookup(inv);
+	const uint32_t addr_key = (uint32_t(slot) << 8) | index;
+	const int32_t row = m_driver_lookup[addr_key];
+	if (row >= 0 && size_t(row) < inv.drivers.size()) {
+		const spike3_device_row &d = inv.drivers[size_t(row)];
+		coil &c = m_coils[int(addr_key)];
+		if (!c.fires && !c.stops && !c.rules && !c.cleared) {
+			c.manual_id = d.manual_id;
+			c.node = d.node;
+			c.bit = d.bit;
+			c.name = d.name;
 		}
+		c.game_held = m_held_drivers.count(addr_key) != 0;
+		c.last_ns = now_ns;
+		return c;
 	}
 	const std::string key = "coil-nf-" + std::to_string(slot) + "-" + std::to_string(index);
 	if (m_noted.insert(key).second && m_log) {
@@ -201,19 +226,21 @@ spike3_outputs::lamp &spike3_outputs::lamp_for(const spike3_inventory &inv, uint
 	static lamp none;
 	none.node = -1;
 	none.updates = 0;
-	for (const spike3_device_row &d : inv.lamps) {
-		if (d.node == slot && d.bit == channel) {
-			lamp &l = m_lamps[d.manual_id];
-			if (!l.updates) {
-				l.manual_id = d.manual_id;
-				l.node = d.node;
-				l.bit = d.bit;
-				l.name = d.name;
-			}
-			l.initial = l.at(now_ns);
-			l.last_ns = now_ns;
-			return l;
+	ensure_lookup(inv);
+	const uint32_t key = (uint32_t(slot) << 8) | channel;
+	const int32_t row = m_lamp_lookup[key];
+	if (row >= 0 && size_t(row) < inv.lamps.size()) {
+		const spike3_device_row &d = inv.lamps[size_t(row)];
+		lamp &l = m_lamps[d.manual_id];
+		if (!l.updates) {
+			l.manual_id = d.manual_id;
+			l.node = d.node;
+			l.bit = d.bit;
+			l.name = d.name;
 		}
+		l.initial = l.at(now_ns);
+		l.last_ns = now_ns;
+		return l;
 	}
 	return none;
 }

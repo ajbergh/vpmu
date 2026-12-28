@@ -94,6 +94,10 @@ private:
 		uint64_t last_ns = 0;
 	};
 	std::map<int, coil> m_coils; // by board and driver, since manual IDs can overlap
+	std::vector<int32_t> m_driver_lookup, m_lamp_lookup; // (slot << 8) | index -> inventory row
+	const spike3_inventory *m_lookup_inv = nullptr;
+	size_t m_lookup_drivers = 0, m_lookup_lamps = 0;
+	void ensure_lookup(const spike3_inventory &inv);
 	std::map<int, lamp> m_lamps; // by manual id
 	std::map<uint32_t, uint64_t> m_counts; // output commands seen, by (cmd << 8 | slot)
 	mutable std::vector<std::pair<uint16_t, uint8_t>> m_dirty_lamps;

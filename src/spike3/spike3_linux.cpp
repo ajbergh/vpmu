@@ -510,6 +510,7 @@ bool spike3_linux::start(const config &cfg, std::string &error)
 	m_threads.push_back(std::move(main_thread));
 	m_next_tid = 101;
 	m_cpu.load_context(m_current->ctx);
+	m_cpu_thread = m_current;
 	m_cpu.set_svc([this](uint32_t imm) { on_svc(imm); });
 	m_status = status::running;
 	m_stop_reason.clear();
@@ -544,7 +545,14 @@ spike3_linux::status spike3_linux::run(int64_t cycles)
 		m_cycles += uint64_t(used);
 		t->cycles += uint64_t(used);
 		budget -= used;
-		if (t->st != thread::state::done) m_cpu.save_context(t->ctx);
+		// The context normally stays live in the JIT across same-thread slices. Only blocked/done
+		// threads need to be written back (or a switch to another thread, in switch_to).
+		if (t->st == thread::state::blocked) {
+			m_cpu.save_context(t->ctx);
+			m_cpu_thread = nullptr;
+		} else if (t->st == thread::state::done) {
+			m_cpu_thread = nullptr;
+		}
 	}
 	// Use at most 30% of the simulated slice for speculative translations,
 	// and only if the game consumed less than half of that slice on the host.
@@ -610,8 +618,13 @@ spike3_linux::thread *spike3_linux::pick_next()
 
 void spike3_linux::switch_to(thread &t)
 {
+	if (m_cpu_thread != &t) {
+		if (m_cpu_thread && m_cpu_thread->st != thread::state::done)
+			m_cpu.save_context(m_cpu_thread->ctx);
+		m_cpu.load_context(t.ctx);
+		m_cpu_thread = &t;
+	}
 	m_current = &t;
-	m_cpu.load_context(t.ctx);
 	deliver_signal();
 }
 
