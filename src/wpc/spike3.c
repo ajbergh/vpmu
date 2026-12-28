@@ -234,11 +234,31 @@ static void spike3_clear_video(struct mame_bitmap *bitmap, const core_tLCDLayout
 }
 static PINMAME_VIDEO_UPDATE(spike3_lcd_video)
 {
+	static unsigned debug_calls;
+	const unsigned debug_call = ++debug_calls;
+	const int trace = debug_call <= 5 || debug_call % 600 == 0;
 	unsigned seq;
 	const UINT8 *pixels = s3_lcd(&seq);
-	if (core_video_key(&lastFrame, seq) && CORE_VIDEO_KEEP_UNCHANGED) return;
-	if (!pixels) { fillbitmap(bitmap, 0, NULL); return; }
-	if (s3_lcd_direct()) return; // the HLE readback already wrote this frame into PinMAME's screen bitmap
+	if (trace) {
+		char line[192];
+		snprintf(line, sizeof(line), "lcd video call=%u seq=%u lastFrame=%u pixels=%d direct=%d",
+			debug_call, seq, lastFrame, pixels != NULL, s3_lcd_direct());
+		spike3_log(line);
+	}
+	if (core_video_key(&lastFrame, seq) && CORE_VIDEO_KEEP_UNCHANGED) {
+		if (trace) spike3_log("lcd video unchanged return");
+		return;
+	}
+	if (!pixels) {
+		if (trace) spike3_log("lcd video no pixels, clearing bitmap");
+		fillbitmap(bitmap, 0, NULL);
+		return;
+	}
+	if (s3_lcd_direct()) {
+		if (trace) spike3_log("lcd video direct return (HLE wrote bitmap)");
+		return;
+	}
+	if (trace) spike3_log("lcd video copying to PinMAME bitmap");
 	spike3_copy_video(bitmap, layout, pixels, S3_WIDTH, S3_HEIGHT);
 }
 static PINMAME_VIDEO_UPDATE(spike3_lcd2_video)

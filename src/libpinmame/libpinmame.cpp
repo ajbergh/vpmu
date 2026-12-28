@@ -75,6 +75,8 @@ static void* _p_userData = nullptr;
 
 static char _aliasFromFile[50];
 
+extern "C" void libpinmame_log_info(const char* format, ...);
+
 static int _mechInit[MECH_MAXMECH];
 static PinmameMechInfo _mechInfo[MECH_MAXMECH];
 
@@ -560,6 +562,9 @@ static bool CopyXRGBToBGRA(UINT32* __restrict dst, const UINT32* __restrict src,
 
 static bool UpdatePinmameDisplayBitmap(PinmameDisplay* pDisplay, struct mame_bitmap* p_bitmap, const struct core_dispLayout* coreLayout)
 {
+	static std::atomic<unsigned> debug_calls{0};
+	const unsigned debug_call = debug_calls.fetch_add(1, std::memory_order_relaxed) + 1;
+	const bool debug_trace = debug_call <= 5 || debug_call % 600 == 0;
 	UINT8* __restrict const dst = (UINT8*)pDisplay->pData;
 	bool diff = false;
 	const int height = pDisplay->layout.height; // layout->start
@@ -577,10 +582,16 @@ static bool UpdatePinmameDisplayBitmap(PinmameDisplay* pDisplay, struct mame_bit
 	   them) therefore need the value unpacked instead of looked up. */
 	const int direct = (Machine->drv->video_attributes & VIDEO_RGB_DIRECT) != 0;
 	const int depth = p_bitmap->depth;
+	if (debug_trace)
+		libpinmame_log_info("UpdateDisplay call=%u layout=%d %dx%d depth=%d bgra=%d direct=%d unchanged=%d frameId=%u",
+			debug_call, coreLayout ? int(coreLayout->index) : -1, width, height, depth, bgra ? 1 : 0, direct,
+			coreLayout && core_video_is_unchanged() ? 1 : 0, pDisplay->frameId);
 
 	/* The renderer drew the same picture as in its previous call (core_video_unchanged): pData still holds it */
-	if (coreLayout && core_video_is_unchanged())
+	if (coreLayout && core_video_is_unchanged()) {
+		if (debug_trace) libpinmame_log_info("UpdateDisplay call=%u unchanged early return (frameId=%u)", debug_call, pDisplay->frameId);
 		return false;
+	}
 
 	/* A layout with a direct source surface is already in host colour format, with its own row pitch: read it
 	   straight into the host buffer without going through PinMAME's screen bitmap */
@@ -594,6 +605,7 @@ static bool UpdatePinmameDisplayBitmap(PinmameDisplay* pDisplay, struct mame_bit
 				changed = bgra ? CopyXRGBToBGRA((UINT32*)dst + (size_t)y * width, srow, width, changed)
 				               : CopyXRGBToRGB888(dst + (size_t)y * width * 3, srow, width, changed);
 			}
+			if (debug_trace) libpinmame_log_info("UpdateDisplay call=%u source-surface changed=%d frameId=%u", debug_call, changed ? 1 : 0, pDisplay->frameId);
 			return changed;
 		}
 	}
@@ -616,6 +628,7 @@ static bool UpdatePinmameDisplayBitmap(PinmameDisplay* pDisplay, struct mame_bit
 			const UINT32* const src = (const UINT32*)p_bitmap->line[top + y] + left;
 			changed = bgra ? CopyXRGBToBGRA((UINT32*)dst + (size_t)y * width, src, width, changed) : CopyXRGBToRGB888(dst + (size_t)y * width * 3, src, width, changed);
 		}
+		if (debug_trace) libpinmame_log_info("UpdateDisplay call=%u bitmap32 changed=%d frameId=%u", debug_call, changed ? 1 : 0, pDisplay->frameId);
 		return changed;
 	}
 
@@ -733,6 +746,7 @@ static bool UpdatePinmameDisplayBitmap(PinmameDisplay* pDisplay, struct mame_bit
 		}
 	}*/
 
+	if (debug_trace) libpinmame_log_info("UpdateDisplay call=%u generic changed=%d frameId=%u", debug_call, diff ? 1 : 0, pDisplay->frameId);
 	return diff;
 }
 
