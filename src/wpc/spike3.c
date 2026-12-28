@@ -226,6 +226,7 @@ static PINMAME_VIDEO_UPDATE(spike3_lcd_video)
 	const UINT8 *pixels = s3_lcd(&seq);
 	if (core_video_key(&lastFrame, seq) && CORE_VIDEO_KEEP_UNCHANGED) return;
 	if (!pixels) { fillbitmap(bitmap, 0, NULL); return; }
+	if (s3_lcd_direct()) return; // the HLE readback already wrote this frame into PinMAME's screen bitmap
 	spike3_copy_video(bitmap, layout, pixels, S3_WIDTH, S3_HEIGHT);
 }
 static PINMAME_VIDEO_UPDATE(spike3_lcd2_video)
@@ -292,7 +293,16 @@ static MACHINE_INIT(spike3)
 	coreGlobals.nGI = 0;
 	core_set_pwm_output_driver_value(CORE_MODOUT_LAMP0, coreGlobals.nLamps);
 	core_set_pwm_output_driver_value(CORE_MODOUT_SOL0, coreGlobals.nSolenoids);
-	running = s3_start(name, root, nvBlock, nvSize, spike3_log);
+	// Let the primary LCD readback write straight into PinMAME's 32-bit screen bitmap when it matches
+	// the LCD, instead of reading into a private vector and copying the whole frame again here.
+	UINT8 *screen = NULL;
+	unsigned screen_stride = 0;
+	if (Machine->scrbitmap && Machine->scrbitmap->depth == 32 &&
+		Machine->scrbitmap->width >= S3_WIDTH && Machine->scrbitmap->height >= S3_HEIGHT) {
+		screen = (UINT8 *)Machine->scrbitmap->base;
+		screen_stride = (unsigned)Machine->scrbitmap->rowbytes;
+	}
+	running = s3_start(name, root, nvBlock, nvSize, spike3_log, screen, screen_stride);
 	if (!running) spike3_log("Unable to start extracted Spike 3 image");
 	else core_swEdgeHook = spike3_swChanged;
 }

@@ -17,7 +17,10 @@ extern "C" {
 // One machine on PinMAME's emulation thread. All counts are frames or bytes.
 void s3_images(const char *directory);
 int s3_present(const char *set, const char *root);
-int s3_start(const char *set, const char *root, const uint8_t *nv, unsigned size, void (*log_line)(const char *));
+// lcd_surface/lcd_stride, when non-null/wide enough, let the primary LCD readback write directly into
+// the embedding screen bitmap instead of keeping a private frame buffer.
+int s3_start(const char *set, const char *root, const uint8_t *nv, unsigned size, void (*log_line)(const char *),
+	uint8_t *lcd_surface, unsigned lcd_stride);
 void s3_run(int microseconds);
 // The mains fails: the game's power-loss handler commits its settings, audits and high scores to its
 // NVRAM files. Runs at most max_ms of emulated time; 1 when the commit happened, 0 when not (or not
@@ -33,6 +36,8 @@ unsigned s3_take_dirty_lamps(uint16_t *ids, uint8_t *values, unsigned capacity);
 void s3_input_edge(int sw_no, int closed);
 void s3_audio(int16_t **channels, int frames);
 const uint8_t *s3_lcd(unsigned *sequence);
+// 1 when the primary LCD was started with an external surface (s3_lcd returns it; no copy into PinMAME's bitmap)
+int s3_lcd_direct(void);
 // The second physical display (Fallout's 800x480 Playfield LCD); null when the title has none
 const uint8_t *s3_lcd1(unsigned *sequence);
 

@@ -70,6 +70,8 @@ struct session {
 	spike3_machine board{mem};
 	std::vector<uint8_t> game_bytes; // folder-mode executable read once for its hash and the ELF load
 	std::vector<uint8_t> pixels, pixels2, saved;
+	const uint8_t *lcd_surface = nullptr;
+	bool lcd_direct = false;
 	unsigned sequence = 0, sequence2 = 0;
 	uint64_t inventory_due = 0;
 	void (*log)(const char *);
@@ -187,7 +189,8 @@ try {
 	return 1;
 } catch (const std::exception &) { return 0; }
 
-int s3_start(const char *set, const char *root, const uint8_t *nv, unsigned size, void (*log_line)(const char *))
+int s3_start(const char *set, const char *root, const uint8_t *nv, unsigned size, void (*log_line)(const char *),
+	uint8_t *lcd_surface, unsigned lcd_stride)
 try {
 	if (active) return 0;
 	std::string base;
@@ -261,11 +264,21 @@ try {
 	cfg.program_size = program_size;
 	board.boards = spike3_titles::boards_for(p->folder, p->large, p->version);
 	cfg.log = board.log = [log_line](const std::string &msg) { log_line(msg.c_str()); };
-	s.pixels.resize(S3_WIDTH * S3_HEIGHT * 4);
 	board.display.lcd_width = S3_WIDTH;
 	board.display.lcd_height = S3_HEIGHT;
-	board.display.lcd_storage = s.pixels;
 	board.display.bgra = true;
+	if (lcd_surface && lcd_stride >= unsigned(S3_WIDTH) * 4) {
+		s.lcd_direct = true;
+		s.lcd_surface = lcd_surface;
+		board.display.lcd_storage = std::span<uint8_t>(lcd_surface, size_t(lcd_stride) * S3_HEIGHT);
+		board.display.lcd_stride = lcd_stride;
+	} else {
+		s.lcd_direct = false;
+		s.lcd_surface = nullptr;
+		s.pixels.resize(S3_WIDTH * S3_HEIGHT * 4);
+		board.display.lcd_storage = s.pixels;
+		board.display.lcd_stride = 0;
+	}
 	board.display.gl_dir = angle();
 	board.display.want_frame = [](uint64_t, uint64_t) { return true; };
 	board.display.on_frame = [&s](const uint8_t *, uint32_t w, uint32_t h, uint64_t, uint64_t) {
@@ -501,7 +514,13 @@ unsigned s3_take_dirty_lamps(uint16_t *ids, uint8_t *values, unsigned capacity)
 const uint8_t *s3_lcd(unsigned *sequence)
 {
 	*sequence = active ? active->sequence : 0;
-	return *sequence ? active->pixels.data() : nullptr;
+	if (!*sequence) return nullptr;
+	return active->lcd_direct ? active->lcd_surface : active->pixels.data();
+}
+
+int s3_lcd_direct(void)
+{
+	return active && active->lcd_direct ? 1 : 0;
 }
 
 const uint8_t *s3_lcd1(unsigned *sequence)

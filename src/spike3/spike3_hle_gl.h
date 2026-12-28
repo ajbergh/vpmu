@@ -48,8 +48,11 @@ public:
 		// The frame: RGBA, top row first (b,g,r,x bytes with bgra: little endian 0x00RRGGBB words)
 		std::function<void (const uint8_t *pixels, uint32_t width, uint32_t height, uint64_t frame, uint64_t now_ns)> on_frame;
 		// Optional storage owned by the embedding machine, of the frame's size, which a frame is read into
-		// where it can be: it must stay writable at a stable address until emulation stops
+		// where it can be: it must stay writable at a stable address until emulation stops. lcd_stride is
+		// the row pitch in bytes (0 for tightly packed width * 4); a larger pitch lets the readback write
+		// straight into a host bitmap with row padding.
 		std::span<uint8_t> lcd_storage;
+		uint32_t lcd_stride = 0;
 		// Fallout's declared second display (800x480 "Playfield LCD", its own KMS CRTC/framebuffer):
 		// the secondary frame is read back into secondary_lcd_storage and/or on_secondary_frame
 		uint32_t secondary_lcd_width = 0, secondary_lcd_height = 0;

@@ -260,15 +260,17 @@ void spike3_gl::impl::read_frame(const buffer_object &bo, bool secondary, uint64
 	// The rows are kept in GL's order, which is the picture's: the game draws into the buffer's texture upside
 	// down, as KMS scans the buffer's memory out with its first row on top (the first run of this, which flipped
 	// them as a window's frame is flipped, showed the boot screen upside down).
-	// b,g,r,x frames (cfg.bgra): read back so, or swapped while the rows are copied
-	const GLenum format = cfg.bgra && read_bgra && !scale ? GL_BGRA_EXT : GL_RGBA;
+	// b,g,r,x frames (cfg.bgra): read back so, or swapped while the rows are copied. Scaled readback
+	// requests BGRA too when the host supports it, avoiding a CPU RGBA -> XRGB conversion.
+	const GLenum format = cfg.bgra && read_bgra ? GL_BGRA_EXT : GL_RGBA;
 	const bool swap = cfg.bgra && format == GL_RGBA;
 	const auto copy_row = [&](uint8_t *dst, const uint8_t *src) {
 		if (swap) core_rgba_to_xrgb(reinterpret_cast<UINT32 *>(dst), src, int(w)); // r,g,b,a to 0x00RRGGBB words (SIMD)
 		else std::memcpy(dst, src, row);
 	};
+	const size_t storage_stride = (!secondary && cfg.lcd_stride) ? cfg.lcd_stride : row;
 	uint8_t *out;
-	if (w == target_w && h == target_h && storage.size() == bytes) out = storage.data();
+	if (w == target_w && h == target_h && storage.size() >= storage_stride * h) out = storage.data();
 	else { scratch_buf.resize(bytes); out = scratch_buf.data(); }
 
 	GLint prev_fb = 0, prev_pack = 0;
@@ -327,7 +329,8 @@ void spike3_gl::impl::read_frame(const buffer_object &bo, bool secondary, uint64
 			if (st != 0x911A && st != 0x911C) continue;
 			api.glBindBuffer(GL_PIXEL_PACK_BUFFER, r.pbo[i]);
 			if (const uint8_t *p = static_cast<const uint8_t *>(api.glMapBufferRange(GL_PIXEL_PACK_BUFFER, 0, GLsizeiptr(bytes), GL_MAP_READ_BIT))) {
-				for (uint32_t y = 0; y < h; y++) copy_row(out + size_t(y) * row, p + size_t(y) * row);
+				const size_t out_stride = (out == storage.data() && !storage.empty()) ? storage_stride : row;
+				for (uint32_t y = 0; y < h; y++) copy_row(out + size_t(y) * out_stride, p + size_t(y) * row);
 				api.glUnmapBuffer(GL_PIXEL_PACK_BUFFER);
 				got = true;
 			}
@@ -341,7 +344,8 @@ void spike3_gl::impl::read_frame(const buffer_object &bo, bool secondary, uint64
 	} else {
 		std::vector<uint8_t> pixels(bytes);
 		api.glReadPixels(0, 0, GLsizei(w), GLsizei(h), format, GL_UNSIGNED_BYTE, pixels.data());
-		for (uint32_t y = 0; y < h; y++) copy_row(out + size_t(y) * row, &pixels[size_t(y) * row]);
+		const size_t out_stride = (out == storage.data() && !storage.empty()) ? storage_stride : row;
+		for (uint32_t y = 0; y < h; y++) copy_row(out + size_t(y) * out_stride, &pixels[size_t(y) * row]);
 		got = true;
 	}
 	api.glBindFramebuffer(GL_FRAMEBUFFER, GLuint(prev_fb));
