@@ -135,6 +135,10 @@ struct spike3_cpu::jit_holder
 	uint64_t warm_next_ms = 0, warm_done = 0;
 	bool warm_inside = false;
 	uint64_t resident = 0, deferred = 0, capacity_stops = 0;
+	// Opt-in diagnostics (VPMU_JIT_STATS=<file>)
+	std::string stats_path;
+	uint64_t set_blocks_us = 0, warm_calls = 0, warm_wall_us = 0, warm_validate_us = 0, warm_precompile_us = 0, warm_precompile_calls = 0;
+	uint64_t observed_demand_blocks = 0, observed_demand_ns = 0, observed_warm_blocks = 0, observed_warm_ns = 0;
 };
 
 // The A64 backend's translate-ahead hooks are x64 only (src/spike2/dynarmic/0005-x64-a64-translate-ahead.patch)
@@ -189,6 +193,13 @@ spike3_cpu::spike3_cpu(spike3_memory &mem)
 		// VPMU_JITWARM=1 on elsewhere (when it is off nothing is recorded either)
 		const char *env = std::getenv("VPMU_JITWARM");
 		jit_holder &h = *m_jit;
+		if (const char *stats = std::getenv("VPMU_JIT_STATS"); stats && *stats) {
+			h.stats_path = stats;
+			h.jit->ObserveTranslations([&h](uint64_t, uint64_t ns, size_t, size_t) {
+				if (h.warm_inside) { ++h.observed_warm_blocks; h.observed_warm_ns += ns; }
+				else { ++h.observed_demand_blocks; h.observed_demand_ns += ns; }
+			});
+		}
 #ifdef _WIN32
 		h.warm_on = !(env && env[0] == '0');
 #else
@@ -204,9 +215,8 @@ spike3_cpu::spike3_cpu(spike3_memory &mem)
 			const auto known = h.warm_index.find(desc);
 			if (known != h.warm_index.end()) {
 				// The guest code at this descriptor changed since the saved list was made: replace the stale
-				// checksum and let any pending pass use the fresh bytes instead of dropping the block later.
+				// checksum; warm() reads the current entry from warm_all through warm_index.
 				h.warm_all[known->second] = e;
-				for (auto &p : h.warm_pending) if (p.desc == desc) p = e;
 				return;
 			}
 			if (h.warm_all.size() >= WARM_MAX) return;
@@ -222,6 +232,7 @@ size_t spike3_cpu::set_blocks(const uint8_t *data, size_t size)
 {
 #ifdef SPIKE3_JITWARM
 	jit_holder &h = *m_jit;
+	const auto set_begin = std::chrono::steady_clock::now();
 	warm_header head;
 	if (!h.warm_on || !data || size < sizeof(head)) return 0;
 	std::memcpy(&head, data, sizeof(head));
@@ -242,6 +253,7 @@ size_t spike3_cpu::set_blocks(const uint8_t *data, size_t size)
 	h.warm_given = h.warm_all.size();
 	h.warm_pending = h.warm_all;
 	if (h.warm_pending.empty()) h.warm_pass = 1; // an accepted empty list is already settled
+	h.set_blocks_us += uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - set_begin).count());
 	if (m_note) m_note("cpu: " + std::to_string(h.warm_given) + " blocks known from earlier runs will be translated ahead");
 	return h.warm_given;
 #else
@@ -298,6 +310,8 @@ int spike3_cpu::warm(int budget_us, uint64_t guest_ms)
 	const auto deadline = start + std::chrono::microseconds(budget_us);
 	int made = 0;
 	uint8_t code[WARM_MAX_LEN];
+	const bool timing = !h.stats_path.empty();
+	++h.warm_calls;
 	h.warm_inside = true;
 	while (h.warm_pos < h.warm_pending.size()) {
 		if (std::chrono::steady_clock::now() >= deadline) break;
@@ -308,14 +322,25 @@ int spike3_cpu::warm(int budget_us, uint64_t guest_ms)
 			h.warm_next_ms = guest_ms + 1000;
 			break;
 		}
-		const jit_holder::warm_entry e = h.warm_pending[h.warm_pos++];
+		jit_holder::warm_entry e = h.warm_pending[h.warm_pos++];
+		if (const auto known = h.warm_index.find(e.desc); known != h.warm_index.end()) e = h.warm_all[known->second];
 		const uint64_t pc = e.desc & WARM_PC_MASK;
 		// only code that is there now and is what ran last time; the rest waits for a later pass
-		if (!m_mem.read(pc, code, e.len) || warm_sum(e.desc, code, e.len) != e.sum) { ++h.deferred; h.warm_pending[h.warm_kept++] = e; continue; }
-		if (h.jit->Precompile(e.desc)) made++;
+		const auto validate_begin = timing ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+		const bool valid = m_mem.read(pc, code, e.len) && warm_sum(e.desc, code, e.len) == e.sum;
+		if (timing) h.warm_validate_us += uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - validate_begin).count());
+		if (!valid) { ++h.deferred; h.warm_pending[h.warm_kept++] = e; continue; }
+		const auto compile_begin = timing ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+		const bool compiled = h.jit->Precompile(e.desc);
+		if (timing) {
+			h.warm_precompile_us += uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - compile_begin).count());
+			++h.warm_precompile_calls;
+		}
+		if (compiled) made++;
 		else ++h.resident;
 	}
 	h.warm_inside = false;
+	if (timing) h.warm_wall_us += uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start).count());
 	h.warm_done += uint64_t(made);
 	if (h.warm_pos >= h.warm_pending.size()) {
 		// end of a pass: what did not match stays for the next one, a few seconds on (a library not loaded yet)
@@ -332,7 +357,31 @@ int spike3_cpu::warm(int budget_us, uint64_t guest_ms)
 #endif
 }
 
-spike3_cpu::~spike3_cpu() = default;
+spike3_cpu::~spike3_cpu()
+{
+#ifdef SPIKE3_JITWARM
+	const jit_holder &h = *m_jit;
+	if (h.stats_path.empty()) return;
+	if (FILE *out = std::fopen(h.stats_path.c_str(), "w")) {
+		std::fprintf(out, "warm_on=%d\ngiven=%zu\nall=%zu\npasses=%d\nwarm_calls=%llu\n"
+			"warm_wall_us=%llu\nwarm_validate_us=%llu\nwarm_precompile_us=%llu\nwarm_precompile_calls=%llu\n"
+			"made=%llu\nresident=%llu\ndeferred=%llu\ncapacity_stops=%llu\nset_blocks_us=%llu\n"
+			"demand_blocks=%llu\ndemand_ns=%llu\nwarm_blocks=%llu\nwarm_ns=%llu\n"
+			"cache_clears=%llu\ncache_ranges=%llu\ntranslation_space=%zu\n",
+			h.warm_on ? 1 : 0, h.warm_given, h.warm_all.size(), h.warm_pass,
+			(unsigned long long)h.warm_calls, (unsigned long long)h.warm_wall_us,
+			(unsigned long long)h.warm_validate_us, (unsigned long long)h.warm_precompile_us,
+			(unsigned long long)h.warm_precompile_calls, (unsigned long long)h.warm_done,
+			(unsigned long long)h.resident, (unsigned long long)h.deferred,
+			(unsigned long long)h.capacity_stops, (unsigned long long)h.set_blocks_us,
+			(unsigned long long)h.observed_demand_blocks, (unsigned long long)h.observed_demand_ns,
+			(unsigned long long)h.observed_warm_blocks, (unsigned long long)h.observed_warm_ns,
+			(unsigned long long)h.jit->WholeCacheClears(), (unsigned long long)h.jit->RangeInvalidations(),
+			h.jit->TranslationSpace());
+		std::fclose(out);
+	}
+#endif
+}
 
 void spike3_cpu::fault(const std::string &what)
 {
