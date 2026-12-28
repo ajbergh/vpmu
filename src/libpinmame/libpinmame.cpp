@@ -1569,6 +1569,8 @@ PINMAMEAPI void PinmameSetConfig(const PinmameConfig* const p_config)
 	throttle = 1;
 	autoframeskip = 0;
 	allow_sleep = 1;
+	g_low_latency_throttle = 1;
+	time_fence_default_fine = 1;
 }
 
 /******************************************************
@@ -2514,9 +2516,10 @@ static bool SubmitWrite(const PinMAMEWriteMemoryOp* const ops, const uint32_t co
 	std::unique_lock<std::mutex> lock(g_writeMutex);
 	g_writeQueue.push_back(&w);
 
-	/* The emulator may be parked at the time fence, which only this caller's thread advances:
+	/* The emulator may be parked at the external time fence, which only this caller's thread advances:
 	   wake it so it applies the write there instead of waiting for a fence that cannot come. */
-	time_fence_post();
+	if (options.time_fence != 0.0)
+		time_fence_post();
 
 	/* Bounded, so a stalled or paused emulator cannot hang the caller. */
 	if (g_writeCv.wait_for(lock, std::chrono::milliseconds(250), [&w] { return w.done; }))

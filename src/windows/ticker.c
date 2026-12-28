@@ -367,6 +367,32 @@ void uUnderSleep(const UINT64 u)
 	}
 }
 
+// Precise sleep for the default fine fence: evented high-resolution wait when available, otherwise a
+// real Sleep(1) rather than returning immediately and letting the caller hot-spin on sub-4ms waits.
+void uFineSleep(const UINT64 u)
+{
+	if (sTimerInit == 0)
+		wintimer_init();
+	if (u == 0)
+		return;
+
+	if (highrestimer)
+	{
+		HANDLE timer = CreateWaitableTimerEx(NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+		if (timer)
+		{
+			LARGE_INTEGER ft;
+			ft.QuadPart = -(LONGLONG)(u * 10ull);
+			if (SetWaitableTimer(timer, &ft, 0, NULL, NULL, 0))
+				WaitForSingleObject(timer, INFINITE);
+			CloseHandle(timer);
+			return;
+		}
+	}
+
+	Sleep(1);
+}
+
 //
 
 #ifdef USE_LOWLEVEL_PRECISION_SETTING

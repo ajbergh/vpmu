@@ -8,6 +8,7 @@
 
 #include <math.h>
 #include <assert.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "driver.h"
@@ -223,6 +224,11 @@ void (*cpu_publish_outputs)(int force) = NULL;
 // Once the window ends and this drops back to 0, the fence's existing realign/catch-up logic below
 // recovers on its own (ahead >= 1s: offset realign; less: bounded stall until the host's clock catches up)
 int time_fence_bypass = 0;
+// PinMAME: when no external time fence is active, libpinmame uses a fine-grained fence tied to the host clock
+int time_fence_default_fine = 0;
+#define FINE_FENCE_LEAD 0.001 // seconds of lookahead for the default fine fence
+static int fine_fence_armed = 0;
+static double fine_fence_emu_base = 0.0, fine_fence_wall_base = 0.0;
 
 
 /*************************************
@@ -328,6 +334,7 @@ static void cpu_pre_run(void)
 {
 	int cpunum;
 
+	fine_fence_armed = 0;
 	logerror("Machine reset\n");
 
 	begin_resource_tracking();
@@ -1045,6 +1052,41 @@ void time_fence_exit()
 
 #endif
 
+// Host wall clock in seconds (the first osd_cycles() call initializes the host cycle counter)
+static double time_fence_host_seconds(void)
+{
+	const cycles_t cycles = osd_cycles();
+	const cycles_t cps = osd_cycles_per_second();
+	return cps ? (double)cycles / (double)cps : 0.0;
+}
+
+// A short host-clock wait for the default fine fence. Unlike time_fence_wait(), this is not a
+// semaphore park and does not need a host fence update: only the host clock has to catch up.
+static void time_fence_delay(double secs)
+{
+	if (secs <= 0.0)
+		return;
+#if defined(_WIN32)
+	extern void uFineSleep(const UINT64 u);
+	const double us = ceil(secs * 1000000.0);
+	if (us >= 1.0)
+		uFineSleep((UINT64)us);
+#else
+	struct timespec ts;
+	ts.tv_sec = (time_t)secs;
+	ts.tv_nsec = (long)((secs - (double)ts.tv_sec) * 1000000000.0);
+	if (ts.tv_sec == 0 && ts.tv_nsec == 0)
+		ts.tv_nsec = 1;
+	while (nanosleep(&ts, &ts) != 0)
+		;
+#endif
+}
+
+int time_fence_active(void)
+{
+	return !time_fence_bypass && time_fence_is_supported() && (options.time_fence != 0.0 || time_fence_default_fine);
+}
+
 static void cpu_timeslice(void)
 {
 #ifdef REMOTE_DEBUG
@@ -1085,8 +1127,11 @@ static void cpu_timeslice(void)
 	// PinMAME: allow external synchronization by suspending emulation when a time fence is reached
 	// NOTE: if debugging stutter issues or the like, disable this mechanism in the core scripts, or directly here
 	// (time_fence_bypass: the FastFrames measurement window runs fence-free, see its definition above)
+	if (time_fence_bypass)
+		fine_fence_armed = 0;
 	if (options.time_fence != 0.0 && !time_fence_bypass && time_fence_is_supported())
 	{
+		fine_fence_armed = 0; // an external fence owns pacing; re-arm the default if it is cleared later
 		const double now = timer_get_time();
 		// Behind the fence by more than TIME_FENCE_MAX_CATCHUP (the emulation stalled: a slow disk, a busy host),
 		// the rest of the lag is dropped, as the throttle drops it when there is no fence. Caught up, it would run
@@ -1124,6 +1169,36 @@ static void cpu_timeslice(void)
 			}
 		}
 		mame_pause(0);
+	}
+	else if (options.time_fence == 0.0 && time_fence_default_fine && !time_fence_bypass && time_fence_is_supported())
+	{
+		// Default fine fence: pace to the host monotonic clock with a small lookahead, so emulation
+		// never runs a whole video frame ahead of the host and inputs are picked up promptly.
+		const double wall = time_fence_host_seconds();
+		const double now = timer_get_time();
+		if (!fine_fence_armed || now < fine_fence_emu_base ||
+			now - (fine_fence_emu_base + (wall - fine_fence_wall_base)) < -TIME_FENCE_MAX_CATCHUP)
+		{
+			// first slice, reset, or far behind the host clock (a slow boot or host stall): re-anchor
+			// instead of running unthrottled to catch up seconds of old debt
+			fine_fence_emu_base = now;
+			fine_fence_wall_base = wall;
+			fine_fence_armed = 1;
+		}
+		double ahead = now - (fine_fence_emu_base + (wall - fine_fence_wall_base) + FINE_FENCE_LEAD);
+		while (ahead > 0.0)
+		{
+			time_fence_delay(ahead > 0.001 ? 0.001 : ahead);
+			const double wall_now = time_fence_host_seconds();
+			ahead = now - (fine_fence_emu_base + (wall_now - fine_fence_wall_base) + FINE_FENCE_LEAD);
+			if (ahead > TIME_FENCE_MAX_CATCHUP)
+			{
+				// a large host stall or clock step: realign rather than spin on a stale base
+				fine_fence_emu_base = now;
+				fine_fence_wall_base = wall_now;
+				break;
+			}
+		}
 	}
 
 	double target = timer_time_until_next_timer();

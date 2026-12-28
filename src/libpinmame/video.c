@@ -393,15 +393,15 @@ void SetThrottleAdj(int adj)
 
 #if !defined(_WIN32) && !defined(_WIN64)
 
-extern int time_fence_is_supported();
+extern int time_fence_active(void);
 static void throttle_speed(void) {
 	static double ticks_per_sleep_msec = 0;
 	cycles_t target;
 	cycles_t curr;
 	cycles_t cps;
 
-	// if we're only syncing on an emulation fence, bail now
-	if (options.time_fence != 0 && time_fence_is_supported())
+	// if we're only syncing on an emulation fence, bail now (the fence does not run in the paused UI loop)
+	if (!game_is_paused && time_fence_active())
 		return;
 
 	profiler_mark(PROFILER_IDLE);
@@ -451,7 +451,7 @@ static void throttle_speed()
 // to flipper input.  By distributing the emulation more evenly over a frame, it creates more opportunities
 // for the emulated machine to "see" the input and respond to it before the pinball simulator starts to draw its frame.
 
-extern int time_fence_is_supported();
+extern int time_fence_active(void);
 void throttle_speed_part(int part, int totalparts)
 {
 	static double ticks_per_sleep_msec = 0;
@@ -461,8 +461,8 @@ void throttle_speed_part(int part, int totalparts)
 	//if (win_sync_refresh)
 	//	return;
 
-	// if we're only syncing on an emulation fence, bail now
-	if (options.time_fence != 0.0 && time_fence_is_supported())
+	// if we're only syncing on an emulation fence, bail now (the fence does not run in the paused UI loop)
+	if (!game_is_paused && time_fence_active())
 		return;
 
 	// if throttling is off (FastFrames measurement window), the low-latency sub-frame pacing must not pace either. Only the sub-frame calls are gated here (totalparts != 1);

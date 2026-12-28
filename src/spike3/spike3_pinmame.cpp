@@ -466,7 +466,7 @@ void s3_io(int (*read_switch)(int), const uint8_t *snapshot, unsigned snapshot_l
 			s.board.set_switch(uint8_t(sw.node), uint8_t(sw.bit), closed, now);
 		}
 	}
-	if (s.input_trace_enabled) {
+	if (s.input_trace_enabled && !s.input_trace_switches.empty()) {
 		const uint64_t wall = host_wall_us();
 		std::string line = "T " + std::to_string(++s.input_trace_tick) + " " + std::to_string(now) + " " +
 			std::to_string(wall) + " ";
