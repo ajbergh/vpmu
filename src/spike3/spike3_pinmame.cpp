@@ -399,7 +399,8 @@ void s3_input_edge(int sw_no, int closed)
 		active->trace("E " + std::to_string(e.wall_us) + " " + std::to_string(e.sw) + " " + (e.closed ? "1" : "0"));
 }
 
-void s3_io(int (*read_switch)(int), uint8_t *sol, unsigned nsol, uint8_t *lamp, unsigned nlamp)
+void s3_io(int (*read_switch)(int), const uint8_t *snapshot, unsigned snapshot_len,
+	uint8_t *sol, unsigned nsol, uint8_t *lamp, unsigned nlamp)
 {
 	std::memset(sol, 0, nsol);
 	if (lamp) std::memset(lamp, 0, nlamp);
@@ -470,11 +471,11 @@ void s3_io(int (*read_switch)(int), uint8_t *sol, unsigned nsol, uint8_t *lamp, 
 		std::string line = "T " + std::to_string(++s.input_trace_tick) + " " + std::to_string(now) + " " +
 			std::to_string(wall) + " ";
 		static const char digits[] = "0123456789abcdef";
-		const uint8_t *snap = s3_input_snapshot();
-		if (snap) {
-			for (int i = 0; i < 16; i++) {
-				line += digits[snap[i] >> 4];
-				line += digits[snap[i] & 15];
+		if (snapshot) {
+			for (unsigned i = 0; i < 16; i++) {
+				const uint8_t byte = i < snapshot_len ? snapshot[i] : 0;
+				line += digits[byte >> 4];
+				line += digits[byte & 15];
 			}
 		} else line += std::string(32, '0');
 		for (int id : s.input_trace_switches) {

@@ -74,10 +74,16 @@ bool spike3_drm::readable(uint64_t now_ns) const
 	return !m_flips.empty() && m_flips.front().due_ns <= now_ns;
 }
 
+uint64_t spike3_drm::next_readable_ns(uint64_t now_ns) const
+{
+	return !m_flips.empty() && m_flips.front().due_ns > now_ns ? m_flips.front().due_ns : 0;
+}
+
 // A page flip's completion: struct drm_event_vblank { u32 type, length; u64 user_data; u32 tv_sec, tv_usec,
 // sequence, crtc_id }, DRM_EVENT_FLIP_COMPLETE (2), stamped with the time of the vertical blank
 int64_t spike3_drm::read(uint8_t *dst, uint64_t len, uint64_t now_ns)
 {
+	if (len < 32) return -E_INVAL; // smaller than one drm_event_vblank
 	uint64_t n = 0;
 	while (!m_flips.empty() && m_flips.front().due_ns <= now_ns && n + 32 <= len) {
 		const flip f = m_flips.front();

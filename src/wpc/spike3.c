@@ -138,9 +138,6 @@ static void spike3_snapshot_switches(void)
 	for (i = 0; i < CORE_MAXSWCOL; i++) spike3_swSnapshot[i] = coreGlobals.swMatrix[i];
 }
 
-// PinMAME closes EOS at the end of travel. These optos are closed at rest.
-const uint8_t *s3_input_snapshot(void) { return spike3_swSnapshot; }
-
 static int board_switch(int n)
 {
 	const int m = spike3_sw2m(n) & 127;
@@ -165,7 +162,7 @@ static void sync_outputs(int lights)
 	int i;
 	UINT32 bits = 0;
 	spike3_snapshot_switches();
-	s3_io(board_switch, sol, sizeof(sol), lights ? lamp : NULL, sizeof(lamp));
+	s3_io(board_switch, spike3_swSnapshot, sizeof(spike3_swSnapshot), sol, sizeof(sol), lights ? lamp : NULL, sizeof(lamp));
 	for (i = 1; i <= CORE_MODOUT_SOL_MAX; i++) {
 		coreGlobals.physicOutputState[CORE_MODOUT_SOL0 + i - 1].value = sol[i] / 255.0f;
 		if (i <= 32 && sol[i]) bits |= CORE_SOLBIT(i);

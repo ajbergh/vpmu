@@ -86,6 +86,7 @@ public:
 	int64_t ioctl(const std::string &path, uint32_t req, uint64_t arg, uint64_t now_ns, std::string &note) override;
 	uint64_t ioctl_ns(const std::string &path, uint32_t req, uint64_t now_ns) override;
 	bool readable(const std::string &path, uint64_t now_ns) const override;
+	uint64_t next_readable_ns(const std::string &path, uint64_t now_ns) const override;
 	uint64_t memory(const std::string &path, uint64_t offset, uint64_t len) override;
 
 	spike3_drm &display() { return m_drm; }

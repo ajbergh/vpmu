@@ -60,8 +60,6 @@ enum : uint32_t { S_IFDIR_ = 0040000, S_IFCHR_ = 0020000, S_IFREG_ = 0100000, S_
 
 constexpr int64_t AT_FDCWD_ = -100;
 constexpr uint64_t AT_SYMLINK_NOFOLLOW_ = 0x100, AT_EMPTY_PATH_ = 0x1000;
-// a thread waiting for input looks again this often: input has no wake-up of its own yet
-constexpr uint64_t POLL_RECHECK_NS = 1000000;
 // the kernel had been up this long when the game started: no clock reads 0
 constexpr uint64_t BOOT_NS = 8000000000ull;
 // fp, asimd, evtstrm, crc32: a Raspberry Pi 4's Cortex-A72 has no crypto extensions. No cpuid: reading
@@ -629,7 +627,8 @@ void spike3_linux::deliver_signal()
 	constexpr uint64_t SIGINFO_ = 128, UC_MCONTEXT_ = 176, MCONTEXT_RESERVED_ = 288, FRAME_ = SIGINFO_ + UC_MCONTEXT_ + MCONTEXT_RESERVED_ + 4096;
 	spike3_cpu::context ctx;
 	m_cpu.save_context(ctx);
-	t.sig_frames.push_back({ ctx, t.sigmask });
+	t.sig_frames.push_back({ ctx, t.sigmask, t.poll_deadline });
+	t.poll_deadline = 0; // a handler's own poll waits get their own deadline
 	const uint64_t sp = (ctx.sp - FRAME_) & ~15ull;
 	const uint64_t info = sp, uc = sp + SIGINFO_, mc = uc + UC_MCONTEXT_;
 	std::vector<uint8_t> zero(FRAME_, 0);
@@ -908,6 +907,9 @@ void spike3_linux::exit_thread(int64_t code, std::string &note)
 void spike3_linux::on_hle(uint32_t imm)
 {
 	m_hle_calls++;
+	m_current->wait_kind = thread::io_wait::none;
+	m_current->wait_file.reset();
+	m_current->wait_files.clear();
 	spike3_hle::call c(m_cpu, m_mem, m_hle, now_ns(), m_current->tid);
 	std::string note;
 	m_block = block_kind::none;
@@ -990,6 +992,9 @@ void spike3_linux::on_svc(uint32_t imm)
 	for (int i = 0; i < 6; i++) a[i] = m_cpu.reg(i);
 	m_syscalls++;
 	m_current->syscalls++;
+	m_current->wait_kind = thread::io_wait::none;
+	m_current->wait_file.reset();
+	m_current->wait_files.clear();
 	bool handled = true;
 	std::string note;
 	m_block = block_kind::none;
@@ -1168,8 +1173,9 @@ int64_t spike3_linux::syscall(uint32_t nr, const uint64_t a[6], bool &handled, s
 	case 139: { // rt_sigreturn
 		thread &t = *m_current;
 		if (t.sig_frames.empty()) return -E_INVAL;
-		m_cpu.load_context(t.sig_frames.back().first);
-		t.sigmask = t.sig_frames.back().second;
+		m_cpu.load_context(t.sig_frames.back().ctx);
+		t.sigmask = t.sig_frames.back().mask;
+		t.poll_deadline = t.sig_frames.back().poll_deadline;
 		t.sig_frames.pop_back();
 		m_sigreturned = true;
 		return 0;
@@ -1295,8 +1301,10 @@ int64_t spike3_linux::syscall(uint32_t nr, const uint64_t a[6], bool &handled, s
 	case 57: { // close
 		auto it = m_fds.find(int32_t(a[0]));
 		if (it == m_fds.end()) return -E_BADF;
-		if (it->second->type == file::kind::device && m_cfg.trace) note = "close " + it->second->guest;
+		auto closed = it->second;
+		if (closed->type == file::kind::device && m_cfg.trace) note = "close " + closed->guest;
 		m_fds.erase(it);
+		if (closed->type == file::kind::pipe_write && !pipe_has_writer(closed->pipe)) notify_io_file(closed);
 		return 0;
 	}
 	case 63: return sys_read(int32_t(a[0]), a[1], a[2], note);
@@ -1418,7 +1426,9 @@ int64_t spike3_linux::syscall(uint32_t nr, const uint64_t a[6], bool &handled, s
 	case 24: { // dup3
 		auto f = get_fd(int32_t(a[0]));
 		if (!f) return -E_BADF;
+		auto old = get_fd(int32_t(a[1]));
 		m_fds[int32_t(a[1])] = f;
+		if (old && old != f && old->type == file::kind::pipe_write && !pipe_has_writer(old->pipe)) notify_io_file(old);
 		return int64_t(a[1]);
 	}
 	case 25: { // fcntl
@@ -1554,6 +1564,7 @@ int64_t spike3_linux::sys_openat(int64_t dirfd, uint64_t path_arg, uint64_t flag
 		u.opens++;
 		if (f->title) m_cfg.devices->opened(g);
 		const int fd = alloc_fd(f);
+		if (fd >= 0) notify_io(fd); // the opened device may already have data (the netbridge announcement)
 		note = "open device " + g + " flags " + hex(flags) + " -> fd " + std::to_string(fd);
 		return fd;
 	} else {
@@ -1605,7 +1616,8 @@ int64_t spike3_linux::sys_read(int fd, uint64_t buf, uint64_t len, std::string &
 		if (len < 8) return -E_INVAL;
 		if (!f->event_count) {
 			if (f->flags & O_NONBLOCK_) return -E_AGAIN;
-			block(now_ns() + POLL_RECHECK_NS, true);
+			wait_read_fd(f);
+			block(0, true);
 			return 0;
 		}
 		const uint64_t taken = f->event_semaphore ? 1 : f->event_count;
@@ -1624,8 +1636,10 @@ int64_t spike3_linux::sys_read(int fd, uint64_t buf, uint64_t len, std::string &
 	case file::kind::zero: std::memset(p, 0, size_t(len)); return int64_t(len);
 	case file::kind::pipe_read: {
 		if (f->pipe->empty()) {
+			if (!pipe_has_writer(f->pipe)) return 0; // EOF: the last write end is closed
 			if (f->flags & O_NONBLOCK_) return -E_AGAIN;
-			block(now_ns() + POLL_RECHECK_NS, true);
+			wait_read_fd(f);
+			block(0, true);
 			return 0;
 		}
 		const uint64_t n = std::min<uint64_t>(len, f->pipe->size());
@@ -1641,10 +1655,12 @@ int64_t spike3_linux::sys_read(int fd, uint64_t buf, uint64_t len, std::string &
 	case file::kind::device: {
 		device_use &u = m_devices[f->guest];
 		if (f->title) {
-			const int64_t n = m_cfg.devices->read(f->guest, p, len, now_ns());
-			if (n == 0) { // none yet
+			const uint64_t now = now_ns();
+			const int64_t n = m_cfg.devices->read(f->guest, p, len, now);
+			if (n == 0) { // none yet: wait for the device's next event or a write/ioctl that wakes pollers
 				if (f->flags & O_NONBLOCK_) return -E_AGAIN;
-				block(now_ns() + POLL_RECHECK_NS, true);
+				wait_read_fd(f);
+				block(next_device_ready_ns(f, now), true);
 				return 0;
 			}
 			if (n == spike3_devices::EMPTY) return 0;
@@ -1658,7 +1674,8 @@ int64_t spike3_linux::sys_read(int fd, uint64_t buf, uint64_t len, std::string &
 		// a stub: nothing to read yet. A blocking read waits, as a quiet port would
 		if (!u.reads++) note = "read " + std::to_string(len) + " from " + f->guest + ": no data (stub device)";
 		if (f->flags & O_NONBLOCK_) return -E_AGAIN;
-		block(now_ns() + POLL_RECHECK_NS, true);
+		wait_read_fd(f);
+		block(0, true);
 		return 0;
 	}
 	case file::kind::directory: return -E_ISDIR;
@@ -1678,10 +1695,12 @@ int64_t spike3_linux::sys_write(int fd, uint64_t buf, uint64_t len, std::string 
 		uint64_t v = 0;
 		std::memcpy(&v, p, 8);
 		f->event_count += v;
+		notify_io(fd);
 		return 8;
 	}
 	case file::kind::pipe_write:
 		f->pipe->insert(f->pipe->end(), p, p + len);
+		notify_io(fd);
 		return int64_t(len);
 	case file::kind::console: {
 		std::string text(reinterpret_cast<const char *>(p), size_t(len));
@@ -1706,7 +1725,11 @@ int64_t spike3_linux::sys_write(int fd, uint64_t buf, uint64_t len, std::string 
 		u.writes++;
 		u.written_bytes += len;
 		if (u.writes <= 20 || m_cfg.trace) note = "write " + f->guest + " " + std::to_string(len) + " bytes " + excerpt(p, len);
-		if (f->title) return m_cfg.devices->write(f->guest, p, len, now_ns());
+		if (f->title) {
+			const int64_t r = m_cfg.devices->write(f->guest, p, len, now_ns());
+			if (r >= 0) notify_io(fd); // a reply (the netbridge) or new device work can wake a poller
+			return r;
+		}
 		return int64_t(len);
 	}
 	case file::kind::directory: return -E_ISDIR;
@@ -1736,6 +1759,9 @@ int64_t spike3_linux::sys_ioctl(int fd, uint64_t req, uint64_t arg, std::string 
 		if (f->title) {
 			const int64_t n = m_cfg.devices->ioctl(f->guest, r, arg, now_ns(), note);
 			if (n != -E_NOTTY) {
+				// the device may have queued an event or made itself readable (a DRM page flip): let its
+				// pollers recompute or see it right away
+				if (n >= 0) notify_io(fd);
 				// a device call that takes time (an SPI transfer's wire time): the thread waits for the
 				// result while the others run, and the result is its x0 on waking
 				if (n >= 0) {
@@ -1985,17 +2011,69 @@ int64_t spike3_linux::sys_futex(const uint64_t a[6], std::string &note)
 	}
 }
 
+bool spike3_linux::pipe_has_writer(const std::shared_ptr<std::deque<uint8_t>> &pipe) const
+{
+	for (const auto &entry : m_fds) {
+		const auto &f = entry.second;
+		if (f && f->type == file::kind::pipe_write && f->pipe == pipe) return true;
+	}
+	return false;
+}
+
 bool spike3_linux::readable_now(int fd) const
 {
 	auto f = get_fd(fd);
 	if (!f) return false;
 	switch (f->type) {
-	case file::kind::pipe_read: return !f->pipe->empty();
-	case file::kind::device: return f->title && m_cfg.devices->readable(f->guest, now_ns());
+	case file::kind::pipe_read: return !f->pipe->empty() || !pipe_has_writer(f->pipe);
+	case file::kind::device: return f->title && m_cfg.devices && m_cfg.devices->readable(f->guest, now_ns());
 	case file::kind::console: return false;
 	case file::kind::eventfd: return f->event_count != 0;
 	default: return true;
 	}
+}
+
+void spike3_linux::wait_read_fd(const std::shared_ptr<file> &f)
+{
+	thread &t = *m_current;
+	t.wait_kind = thread::io_wait::fd;
+	t.wait_file = f;
+	t.wait_files.clear();
+}
+
+uint64_t spike3_linux::next_device_ready_ns(const std::shared_ptr<file> &f, uint64_t now_ns) const
+{
+	if (!f || f->type != file::kind::device || !f->title || !m_cfg.devices) return 0;
+	const uint64_t due = m_cfg.devices->next_readable_ns(f->guest, now_ns);
+	return due > now_ns ? due : 0;
+}
+
+// A write, ioctl or close changed a file: wake the threads waiting on that file, pipe or device.
+// Waiters hold the file identity they started on, so closing or reusing its fd number cannot fool them.
+void spike3_linux::notify_io_file(const std::shared_ptr<file> &changed)
+{
+	if (!changed) return;
+	auto matches = [&](const std::shared_ptr<file> &f) {
+		if (!f) return false;
+		if (f == changed) return true;
+		if (f->type == file::kind::device && changed->type == file::kind::device) return f->guest == changed->guest;
+		return f->pipe && changed->pipe && f->pipe == changed->pipe;
+	};
+	bool woke = false;
+	for (auto &t : m_threads) {
+		if (t->st != thread::state::blocked) continue;
+		bool hit = false;
+		if (t->wait_kind == thread::io_wait::fd) hit = matches(t->wait_file);
+		else if (t->wait_kind == thread::io_wait::poll)
+			for (const auto &f : t->wait_files) if (matches(f)) { hit = true; break; }
+		if (hit) { wake(*t, 0); woke = true; }
+	}
+	if (woke) m_cpu.end_slice();
+}
+
+void spike3_linux::notify_io(int changed_fd)
+{
+	notify_io_file(get_fd(changed_fd));
 }
 
 // ---------------------------------------------------------------- waiting for input
@@ -2013,6 +2091,7 @@ int64_t spike3_linux::sys_ppoll(uint32_t nr, const uint64_t a[6], std::string &n
 	}
 	int64_t ready = 0;
 	std::vector<uint64_t> in_r, in_w, out_r, out_w;
+	std::vector<std::shared_ptr<file>> watched;
 	if (nr == 73) {
 		for (uint64_t i = 0; i < a[1]; i++) {
 			uint8_t pfd[8];
@@ -2021,9 +2100,13 @@ int64_t spike3_linux::sys_ppoll(uint32_t nr, const uint64_t a[6], std::string &n
 			std::memcpy(&fd, pfd, 4);
 			std::memcpy(&events, pfd + 4, 2);
 			if (fd >= 0) {
-				if (!get_fd(fd)) revents = 0x20; // POLLNVAL
+				auto wf = get_fd(fd);
+				if (!wf) revents = 0x20; // POLLNVAL
 				else {
-					if ((events & 0x01) && readable_now(fd)) revents |= 0x01;
+					const bool read_wanted = (events & 0x01) != 0;
+					if (read_wanted) watched.push_back(wf);
+					if (read_wanted && readable_now(fd)) revents |= 0x01;
+					if (read_wanted && wf->type == file::kind::pipe_read && wf->pipe->empty() && !pipe_has_writer(wf->pipe)) revents |= 0x10; // POLLHUP
 					if (events & 0x04) revents |= 0x04;
 				}
 			}
@@ -2037,13 +2120,20 @@ int64_t spike3_linux::sys_ppoll(uint32_t nr, const uint64_t a[6], std::string &n
 		if (a[2] && !m_mem.read(a[2], in_w.data(), words * 8)) return -E_FAULT;
 		for (uint64_t fd = 0; fd < a[0]; fd++) {
 			const uint64_t bit = 1ull << (fd & 63);
-			if ((in_r[fd / 64] & bit) && readable_now(int(fd))) { out_r[fd / 64] |= bit; ready++; }
+			if (in_r[fd / 64] & bit) {
+				auto wf = get_fd(int(fd));
+				if (wf) watched.push_back(wf);
+				if (readable_now(int(fd))) { out_r[fd / 64] |= bit; ready++; }
+			}
 			if ((in_w[fd / 64] & bit) && get_fd(int(fd))) { out_w[fd / 64] |= bit; ready++; }
 		}
 	}
 	if (!t.poll_deadline) t.poll_deadline = timeout_ns < 0 ? UINT64_MAX : now + uint64_t(timeout_ns);
 	if (ready || timeout_ns == 0 || now >= t.poll_deadline) {
 		t.poll_deadline = 0;
+		t.wait_kind = thread::io_wait::none;
+		t.wait_file.reset();
+		t.wait_files.clear();
 		if (nr == 72) {
 			const uint64_t bytes = out_r.size() * 8;
 			std::vector<uint64_t> none(out_r.size(), 0);
@@ -2051,9 +2141,17 @@ int64_t spike3_linux::sys_ppoll(uint32_t nr, const uint64_t a[6], std::string &n
 			if (a[2]) m_mem.write(a[2], out_w.data(), bytes);
 			if (a[3]) m_mem.write(a[3], none.data(), bytes);
 		}
+		(void)note;
 		return ready;
 	}
-	block(std::min<uint64_t>(t.poll_deadline, now + POLL_RECHECK_NS), true);
-	(void)note;
+	uint64_t wake_ns = t.poll_deadline == UINT64_MAX ? 0 : t.poll_deadline;
+	for (const auto &f : watched) {
+		const uint64_t due = next_device_ready_ns(f, now);
+		if (due && (!wake_ns || due < wake_ns)) wake_ns = due;
+	}
+	t.wait_kind = thread::io_wait::poll;
+	t.wait_file.reset();
+	t.wait_files = std::move(watched);
+	block(wake_ns, true);
 	return 0;
 }

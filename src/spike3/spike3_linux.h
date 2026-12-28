@@ -54,6 +54,9 @@ public:
 	// result (an SPI transfer's wire time, say), as the real driver's completion would make it wait
 	virtual uint64_t ioctl_ns(const std::string &path, uint32_t req, uint64_t now_ns) { (void)path; (void)req; (void)now_ns; return 0; }
 	virtual bool readable(const std::string &path, uint64_t now_ns) const { (void)path; (void)now_ns; return false; }
+	// when a device that is not readable yet will become readable by itself (a display's vertical blank), or 0
+	// when only a write or ioctl can make it readable
+	virtual uint64_t next_readable_ns(const std::string &path, uint64_t now_ns) const { (void)path; (void)now_ns; return 0; }
 	// mmap() of the device at `offset`: the guest address its memory is at already, 0 for none
 	virtual uint64_t memory(const std::string &path, uint64_t offset, uint64_t len) { (void)path; (void)offset; (void)len; return 0; }
 };
@@ -139,7 +142,8 @@ private:
 		uint64_t clear_tid = 0;
 		uint64_t sigmask = 0;
 		uint64_t sig_pending = 0;
-		std::vector<std::pair<spike3_cpu::context, uint64_t>> sig_frames;
+		struct sig_frame { spike3_cpu::context ctx; uint64_t mask = 0; uint64_t poll_deadline = 0; };
+		std::vector<sig_frame> sig_frames;
 		std::map<uint32_t, std::vector<uint8_t>> sig_info;
 		std::string name;
 		uint64_t wake_ns = 0;
@@ -148,6 +152,10 @@ private:
 		uint64_t futex_addr = 0;
 		uint32_t futex_bitset = 0;
 		uint64_t poll_deadline = 0;
+		enum class io_wait { none, fd, poll };
+		io_wait wait_kind = io_wait::none;
+		std::shared_ptr<file> wait_file;
+		std::vector<std::shared_ptr<file>> wait_files;
 		std::string waiting_in;
 		uint64_t blocked_at_ns = 0;
 		uint64_t cycles = 0;
@@ -245,6 +253,11 @@ private:
 	int alloc_fd(std::shared_ptr<file> f, int lowest = 0);
 	std::shared_ptr<file> get_fd(int fd) const;
 	bool readable_now(int fd) const;
+	bool pipe_has_writer(const std::shared_ptr<std::deque<uint8_t>> &pipe) const;
+	void wait_read_fd(const std::shared_ptr<file> &f);
+	void notify_io(int changed_fd);
+	void notify_io_file(const std::shared_ptr<file> &changed);
+	uint64_t next_device_ready_ns(const std::shared_ptr<file> &f, uint64_t now_ns) const;
 
 	int64_t sys_openat(int64_t dirfd, uint64_t path, uint64_t flags, std::string &note);
 	int64_t sys_read(int fd, uint64_t buf, uint64_t len, std::string &note);

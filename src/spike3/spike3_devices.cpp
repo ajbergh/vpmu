@@ -170,6 +170,11 @@ bool spike3_machine::readable(const std::string &path, uint64_t now_ns) const
 	return path == "/dev/ttyAMA5" && !m_tx.empty();
 }
 
+uint64_t spike3_machine::next_readable_ns(const std::string &path, uint64_t now_ns) const
+{
+	return path == "/dev/dri/card1" ? m_drm.next_readable_ns(now_ns) : 0;
+}
+
 int64_t spike3_machine::read(const std::string &path, uint8_t *dst, uint64_t len, uint64_t now_ns)
 {
 	if (path == "/dev/dri/card1") return m_drm.read(dst, len, now_ns); // 0: no event is due yet, and a blocking read waits

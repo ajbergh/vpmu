@@ -25,11 +25,10 @@ void s3_run(int microseconds);
 int s3_power_down(int max_ms);
 void s3_stop(void);
 unsigned s3_save(uint8_t *dst, unsigned capacity);
-void s3_io(int (*read_switch)(int), uint8_t *sol, unsigned nsol, uint8_t *lamp, unsigned nlamp);
+void s3_io(int (*read_switch)(int), const uint8_t *snapshot, unsigned snapshot_len,
+	uint8_t *sol, unsigned nsol, uint8_t *lamp, unsigned nlamp);
 // A switch edge captured by the driver hook (any host thread); consumed by s3_io
 void s3_input_edge(int sw_no, int closed);
-// The 16-byte switch-matrix snapshot used by the current s3_io tick
-const uint8_t *s3_input_snapshot(void);
 void s3_audio(int16_t **channels, int frames);
 const uint8_t *s3_lcd(unsigned *sequence);
 // The second physical display (Fallout's 800x480 Playfield LCD); null when the title has none

@@ -49,6 +49,7 @@ public:
 	// blocking read then waits), readable() says whether one is
 	int64_t read(uint8_t *dst, uint64_t len, uint64_t now_ns);
 	bool readable(uint64_t now_ns) const;
+	uint64_t next_readable_ns(uint64_t now_ns) const;
 
 	// A dumb buffer made for the host (a GBM buffer): its handle, with where it is in guest memory and its pitch;
 	// 0 when there is no room
