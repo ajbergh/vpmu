@@ -3421,6 +3421,31 @@ static DisplayFrame GetDisplayFrame(void* callContext)
    auto layout = static_cast<const core_tLCDLayout*>(callContext);
    if ((layout->type & CORE_SEGMASK) == CORE_VIDEO) {
       const PinmameDisplay* pDisplay = _displays[layout->index];
+      static std::atomic<unsigned> debug_calls{0};
+      const unsigned call = debug_calls.fetch_add(1, std::memory_order_relaxed) + 1;
+      if (call <= 5 || call % 600 == 0) {
+         const unsigned width = pDisplay->layout.width;
+         const unsigned height = pDisplay->layout.height;
+         const unsigned depth = pDisplay->layout.depth;
+         const unsigned bytes = width * height * (depth / 8);
+         const UINT8* const data = static_cast<const UINT8*>(pDisplay->pData);
+         unsigned nonzero = 0;
+         unsigned checksum = 2166136261u;
+         for (unsigned i = 0; i < bytes; i++) {
+            const UINT8 b = data ? data[i] : 0;
+            nonzero += b != 0;
+            checksum = (checksum ^ b) * 16777619u;
+         }
+         libpinmame_log_info("VPMU display source id=%d: %ux%u depth=%u frameId=%u bytes=%u nonzero=%u checksum=%08x data=%p",
+            int(layout->index), width, height, depth, pDisplay->frameId, bytes, nonzero, checksum, (const void*)data);
+         if (const char* const dump = getenv("VPMU_DISPLAY_DUMP"); dump && *dump) {
+            if (FILE* f = fopen(dump, "wb")) {
+               if (data && bytes) fwrite(data, 1, bytes, f);
+               fclose(f);
+               libpinmame_log_info("VPMU display source dump=%s bytes=%u", dump, bytes);
+            }
+         }
+      }
       return { pDisplay->frameId, pDisplay->pData };
    }
    else {
@@ -3488,6 +3513,7 @@ static void SetupMsgApiVideoDisplays()
             : IsBGRADisplay(layout->type) ? CTLPI_DISPLAY_FORMAT_SBGRA8888
             : CTLPI_DISPLAY_FORMAT_SRGB888;
          def.srcId.GetRenderFrame = &GetDisplayFrame;
+         libpinmame_log_info("VPMU display source registered: id=%d %ux%u format=%d", int(def.srcId.id.resId), def.srcId.width, def.srcId.height, int(def.srcId.frameFormat));
          if ((layout->type & CORE_SEGMASK) != CORE_VIDEO)
          {
             def.srcId.identifyFormat = ((core_gameData->gen & (GEN_SAM | GEN_SPA | GEN_ALVG_DMD2 | GEN_PINHECK | GEN_SPIKE1)) || (strncasecmp(Machine->gamedrv->name, "smb", 3) == 0) || (strncasecmp(Machine->gamedrv->name, "cueball", 7) == 0)) ? CTLPI_DISPLAY_ID_FORMAT_BITPLANE4 : CTLPI_DISPLAY_ID_FORMAT_BITPLANE2; // pinHeck: the raw DMD's 16 levels
