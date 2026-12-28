@@ -134,6 +134,7 @@ static VIDEO_UPDATE(core_status);
 tPMoptions            pmoptions; /* PinMAME specific options */
 core_tGlobals         coreGlobals;
 volatile struct pinMachine *coreData = NULL;
+int core_screen_direct = 0; // a driver's readback owns the full screen bitmap; do not clear it on full refresh
 const core_tGameData *core_gameData = NULL;  /* data about the running game */
 
 /*---------------------

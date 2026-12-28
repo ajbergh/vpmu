@@ -271,6 +271,7 @@ typedef const UINT32 *(*ptPinMAMEvideoSource)(const core_tLCDLayout *layout, UIN
 /* A CORE_VIDEO renderer (ptPinMAMEvidUpdate) calls core_video_unchanged() when its picture is the same as on its previous
    call (never on its first call after the machine starts), so hosts skip reading and comparing it (libpinmame).
    core_video_is_unchanged(): whether the renderer that ran last did */
+extern int core_screen_direct; // Spike 3 direct LCD readback owns the screen bitmap
 extern void core_video_unchanged(void);
 extern int core_video_is_unchanged(void);
 /* For a renderer that knows its picture by a key, e.g. the frame number the game showed (0 for black): core_video_unchanged()

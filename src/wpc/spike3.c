@@ -367,6 +367,7 @@ static MACHINE_INIT(spike3)
 		screen = (UINT8 *)Machine->scrbitmap->base;
 		screen_stride = (unsigned)Machine->scrbitmap->rowbytes;
 	}
+	core_screen_direct = screen != NULL ? 1 : 0;
 	running = s3_start(name, root, nvBlock, nvSize, spike3_log, screen, screen_stride);
 	if (!running) {
 		jitOpen = 0;
@@ -396,6 +397,7 @@ static MACHINE_STOP(spike3)
 			nvSize = size;
 		} else free(data);
 		spike3_save_blocks(0);
+		core_screen_direct = 0;
 		core_swEdgeHook = NULL;
 		s3_stop();
 		jitOpen = 0;
