@@ -37,8 +37,14 @@ void spike3_gl::impl::add_egl_contexts(std::vector<std::pair<std::string, spike3
 		c.ret(handle);
 	});
 	add("eglDestroyContext", [this](call &c) {
+		if (!host) { c.ret(EGL_TRUE); return; }
 		auto it = contexts.find(c.x(1));
-		if (it != contexts.end() && host && host_bound.context != c.x(1)) { api.eglDestroyContext(display, it->second); contexts.erase(it); program.erase(c.x(1)); }
+		if (it != contexts.end() && host_bound.context != c.x(1)) {
+			api.eglDestroyContext(display, it->second);
+			contexts.erase(it);
+			program.erase(c.x(1));
+			prune_context(c.x(1));
+		}
 		c.ret(EGL_TRUE);
 	});
 	add("eglDestroySurface", [](call &c) { c.ret(EGL_TRUE); });

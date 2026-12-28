@@ -247,6 +247,7 @@ struct spike3_linux::file
 	uint64_t flags = 0;
 	struct dirent { std::string name; uint8_t type; uint64_t inode; };
 	std::vector<dirent> entries;
+	bool entries_loaded = false;
 	std::shared_ptr<std::deque<uint8_t>> pipe;
 	uint64_t event_count = 0;
 	bool event_semaphore = false;
@@ -297,29 +298,31 @@ void spike3_linux::fault(const std::string &what)
 		"\n  callers:" + guess_backtrace());
 }
 
-uint64_t spike3_linux::elf_span(const std::vector<uint8_t> &elf)
+uint64_t spike3_linux::elf_span(const uint8_t *elf, size_t elf_size)
 {
+	if (elf_size < 58) return 0;
 	uint64_t span = 0, phoff;
 	uint16_t phnum, phentsize;
-	std::memcpy(&phoff, &elf[32], 8);
-	std::memcpy(&phentsize, &elf[54], 2);
-	std::memcpy(&phnum, &elf[56], 2);
+	std::memcpy(&phoff, elf + 32, 8);
+	std::memcpy(&phentsize, elf + 54, 2);
+	std::memcpy(&phnum, elf + 56, 2);
 	for (uint32_t k = 0; k < phnum; k++) {
-		const size_t o = phoff + size_t(k) * phentsize;
+		const size_t o = size_t(phoff) + size_t(k) * phentsize;
+		if (o + 48 > elf_size) break;
 		uint32_t t; uint64_t va, ms;
-		std::memcpy(&t, &elf[o], 4); std::memcpy(&va, &elf[o + 16], 8); std::memcpy(&ms, &elf[o + 40], 8);
+		std::memcpy(&t, elf + o, 4); std::memcpy(&va, elf + o + 16, 8); std::memcpy(&ms, elf + o + 40, 8);
 		if (t == 1) span = std::max(span, va + ms);
 	}
 	return span;
 }
 
-bool spike3_linux::load_elf(const std::vector<uint8_t> &elf, uint64_t bias, uint64_t &entry, uint64_t &phdr, uint64_t &phnum,
+bool spike3_linux::load_elf(const uint8_t *elf, size_t elf_size, uint64_t bias, uint64_t &entry, uint64_t &phdr, uint64_t &phnum,
 	uint64_t &image_end, std::string &interp, std::string &error)
 {
-	auto u16 = [&](size_t o) { uint16_t v; std::memcpy(&v, &elf[o], 2); return v; };
-	auto u32 = [&](size_t o) { uint32_t v; std::memcpy(&v, &elf[o], 4); return v; };
-	auto u64 = [&](size_t o) { uint64_t v; std::memcpy(&v, &elf[o], 8); return v; };
-	if (elf.size() < 64 || std::memcmp(elf.data(), "\x7f" "ELF", 4) || elf[4] != 2 || elf[5] != 1 || u16(18) != 183) {
+	auto u16 = [&](size_t o) { uint16_t v; std::memcpy(&v, elf + o, 2); return v; };
+	auto u32 = [&](size_t o) { uint32_t v; std::memcpy(&v, elf + o, 4); return v; };
+	auto u64 = [&](size_t o) { uint64_t v; std::memcpy(&v, elf + o, 8); return v; };
+	if (elf_size < 64 || std::memcmp(elf, "\x7f" "ELF", 4) || elf[4] != 2 || elf[5] != 1 || u16(18) != 183) {
 		error = "not a 64-bit little-endian AArch64 ELF"; return false;
 	}
 	const uint16_t type = u16(16);
@@ -332,24 +335,24 @@ bool spike3_linux::load_elf(const std::vector<uint8_t> &elf, uint64_t bias, uint
 	image_end = 0;
 	interp.clear();
 	for (uint32_t i = 0; i < phnum; i++) {
-		const size_t o = phoff + size_t(i) * phentsize;
-		if (o + 56 > elf.size()) { error = "truncated program headers"; return false; }
+		const size_t o = size_t(phoff) + size_t(i) * phentsize;
+		if (o + 56 > elf_size) { error = "truncated program headers"; return false; }
 		const uint32_t ptype = u32(o), flags = u32(o + 4);
 		const uint64_t offset = u64(o + 8), vaddr = bias + u64(o + 16), filesz = u64(o + 32), memsz = u64(o + 40);
 		if (ptype == 3) { // PT_INTERP
-			if (offset + filesz > elf.size()) { error = "PT_INTERP outside the file"; return false; }
-			interp.assign(reinterpret_cast<const char *>(&elf[offset]), size_t(filesz));
+			if (offset + filesz > elf_size) { error = "PT_INTERP outside the file"; return false; }
+			interp.assign(reinterpret_cast<const char *>(elf + offset), size_t(filesz));
 			while (!interp.empty() && interp.back() == '\0') interp.pop_back();
 			continue;
 		}
 		if (ptype == 6) phdr = vaddr; // PT_PHDR
 		if (ptype != 1) continue;
-		if (offset + filesz > elf.size() || filesz > memsz) { error = "segment outside the file"; return false; }
+		if (offset + filesz > elf_size || filesz > memsz) { error = "segment outside the file"; return false; }
 		const uint64_t page = vaddr & ~(spike3_memory::PAGE_SIZE - 1);
 		const uint8_t prot = uint8_t(((flags & 4) ? spike3_memory::PROT_READ : 0) | ((flags & 2) ? spike3_memory::PROT_WRITE : 0) | ((flags & 1) ? spike3_memory::PROT_EXEC : 0));
 		if (!m_mem.map(page, vaddr + memsz - page, prot)) { error = "no room for a segment at " + hex(vaddr); return false; }
 		uint8_t *dst = m_mem.host(vaddr, memsz);
-		std::memcpy(dst, &elf[offset], size_t(filesz));
+		std::memcpy(dst, elf + offset, size_t(filesz));
 		if (flags & 1) {
 			m_code_ranges.push_back({ vaddr, vaddr + memsz });
 			if (!bias || bias == spike3_memory::PROGRAM_BASE) { if (!m_text_lo || vaddr < m_text_lo) m_text_lo = vaddr; m_text_hi = std::max(m_text_hi, vaddr + memsz); }
@@ -418,17 +421,23 @@ bool spike3_linux::start(const config &cfg, std::string &error)
 		error = "the saved NVRAM block is not a Spike 3 filesystem";
 		return false;
 	}
-	for (const auto &f : m_cfg.files) m_vfs.add_file(f.path, f.data, f.size, f.resolve);
+	for (const auto &f : m_cfg.files) m_vfs.add_file(f.path, f.data, f.size, f.resolve, f.end);
 	// a link reads as the file it leads to (/games/game: the title's program)
 	for (const auto &l : m_cfg.links) {
 		const std::string target = l.second[0] == '/' ? l.second : l.first.substr(0, l.first.rfind('/') + 1) + l.second;
 		for (const auto &f : m_cfg.files)
-			if (f.path == target) m_vfs.add_file(l.first, f.data, f.size, f.resolve);
+			if (f.path == target) m_vfs.add_file(l.first, f.data, f.size, f.resolve, f.end);
 	}
 	for (const std::string &d : m_cfg.directories) m_vfs.add_directory(d);
 
-	std::vector<uint8_t> elf;
-	if (!read_whole(m_cfg.executable, elf)) { error = "game program not found: " + m_cfg.executable; return false; }
+	std::vector<uint8_t> elf_owned;
+	const uint8_t *program = m_cfg.program_data;
+	size_t program_size = m_cfg.program_size;
+	if (!program || !program_size) {
+		if (!read_whole(m_cfg.executable, elf_owned)) { error = "game program not found: " + m_cfg.executable; return false; }
+		program = elf_owned.data();
+		program_size = elf_owned.size();
+	}
 
 	// the libraries the host stands in for, where the dynamic linker looks for the machine's
 	spike3_hle::config hcfg;
@@ -453,9 +462,10 @@ bool spike3_linux::start(const config &cfg, std::string &error)
 	uint64_t entry, phdr, phnum, image_end, sp;
 	std::string interp;
 	// a position-independent program loads where the kernel's ELF_ET_DYN_BASE would put it
-	uint16_t etype; std::memcpy(&etype, &elf[16], 2);
+	if (program_size < 64) { error = "not a 64-bit little-endian AArch64 ELF"; return false; }
+	uint16_t etype; std::memcpy(&etype, program + 16, 2);
 	const uint64_t bias = etype == 3 ? spike3_memory::PROGRAM_BASE : 0;
-	if (!load_elf(elf, bias, entry, phdr, phnum, image_end, interp, error)) return false;
+	if (!load_elf(program, program_size, bias, entry, phdr, phnum, image_end, interp, error)) return false;
 	m_mem.set_brk_base(image_end);
 	m_image_end = image_end;
 	m_program_bias = bias;
@@ -464,11 +474,11 @@ bool spike3_linux::start(const config &cfg, std::string &error)
 	if (!interp.empty()) {
 		std::vector<uint8_t> ld;
 		if (!read_whole(interp, ld)) { error = "dynamic linker not found: " + interp; return false; }
-		interp_base = m_mem.map(0, elf_span(ld), spike3_memory::PROT_READ);
+		interp_base = m_mem.map(0, elf_span(ld.data(), ld.size()), spike3_memory::PROT_READ);
 		if (!interp_base) { error = "no room for the dynamic linker"; return false; }
 		uint64_t ld_entry, ld_phdr, ld_phnum, ld_end;
 		std::string none;
-		if (!load_elf(ld, interp_base, ld_entry, ld_phdr, ld_phnum, ld_end, none, error)) return false;
+		if (!load_elf(ld.data(), ld.size(), interp_base, ld_entry, ld_phdr, ld_phnum, ld_end, none, error)) return false;
 		start_pc = ld_entry;
 		log("start: dynamic linker " + interp + " at " + hex(interp_base));
 	}
@@ -1494,7 +1504,7 @@ std::string spike3_linux::at_path(int64_t dirfd, const std::string &path) const
 bool spike3_linux::open_file(const std::string &guest, spike3_vfs::source &src) const
 {
 	if (!m_vfs.open(guest, src)) return false;
-	return src.written || !src.resolve || (src.data = src.resolve(src.data)) != nullptr;
+	return src.written || !src.resolve || (src.data = src.resolve(src.data, src.end, src.size)) != nullptr;
 }
 
 bool spike3_linux::read_whole(const std::string &guest, std::vector<uint8_t> &out) const
@@ -1552,10 +1562,6 @@ int64_t spike3_linux::sys_openat(int64_t dirfd, uint64_t path_arg, uint64_t flag
 		if (t == spike3_vfs::type::directory) {
 			if (writing) return -E_ISDIR;
 			f->type = file::kind::directory;
-			f->entries.push_back({ ".", 4, 1 });
-			f->entries.push_back({ "..", 4, 1 });
-			uint64_t inode = 2;
-			for (const auto &e : m_vfs.list(g)) f->entries.push_back({ e.name, uint8_t(e.directory ? 4 : 8), inode++ });
 			return alloc_fd(f);
 		}
 		if (flags & O_DIRECTORY_) return t == spike3_vfs::type::none ? -E_NOENT : -E_NOTDIR;
@@ -1808,6 +1814,13 @@ int64_t spike3_linux::sys_getdents64(int fd, uint64_t buf, uint64_t len)
 	auto f = get_fd(fd);
 	if (!f) return -E_BADF;
 	if (f->type != file::kind::directory) return -E_NOTDIR;
+	if (!f->entries_loaded) {
+		f->entries_loaded = true;
+		f->entries.push_back({ ".", 4, 1 });
+		f->entries.push_back({ "..", 4, 1 });
+		uint64_t inode = 2;
+		for (const auto &e : m_vfs.list(f->guest)) f->entries.push_back({ e.name, uint8_t(e.directory ? 4 : 8), inode++ });
+	}
 	uint64_t used = 0;
 	while (f->position < f->entries.size()) {
 		const auto &e = f->entries[size_t(f->position)];

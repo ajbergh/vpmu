@@ -8,12 +8,21 @@
 // on the board. Arguments are 64-bit registers here (call::x), floats in the vector registers (call::vf).
 
 #include "spike3_gl_impl.h"
+#include "../spike2/spike2_crypto.h"
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <random>
 
 using namespace spike3_glhost;
 
 namespace {
+
+constexpr GLenum GL_PROGRAM_BINARY_LENGTH = 0x8741;
 
 // The extensions the board's driver (Mesa's V3D) has that the game reads: GL_OES_EGL_image_external,
 // GL_EXT_texture_compression_s3tc, GL_EXT_texture_format_BGRA8888 and the ES 3 set
@@ -27,6 +36,161 @@ const char *const EXTENSIONS =
 } // anonymous namespace
 
 std::string spike3_gl::impl::extension_list() { return EXTENSIONS; }
+
+// The linked program's identity: the host's GL identity plus every attached shader's type and
+// effective source (after samplerExternalOES -> sampler2D), attribute bindings and transform
+// feedback varyings. ANGLE's program binary is loaded directly on a hit.
+std::string spike3_gl::impl::program_cache_key(uint64_t context, GLuint program) const
+{
+	if (shader_env.empty()) return {};
+	auto pit = programs.find({ context, program });
+	if (pit == programs.end() || pit->second.attached.empty()) return {};
+	std::string text = shader_env;
+	text += "--shaders--\n";
+	for (GLuint shader : pit->second.attached) {
+		auto sit = shaders.find({ context, shader });
+		if (sit == shaders.end() || sit->second.source.empty()) return {};
+		text += std::to_string(sit->second.type);
+		text += ':';
+		text += std::to_string(sit->second.source.size());
+		text += ':';
+		text.append(sit->second.source);
+		text += '\n';
+	}
+	text += "--attribs--\n";
+	for (const auto &a : pit->second.attribs) {
+		text += std::to_string(a.second);
+		text += ':';
+		text += a.first;
+		text += '\n';
+	}
+	text += "--feedback--\n";
+	if (pit->second.tf_set) {
+		text += std::to_string(pit->second.tf_mode);
+		text += '\n';
+		for (const std::string &v : pit->second.tf_varyings) {
+			text += std::to_string(v.size());
+			text += ':';
+			text += v;
+			text += '\n';
+		}
+	}
+	uint8_t hash[32];
+	spike2_crypto::sha256(reinterpret_cast<const uint8_t *>(text.data()), text.size(), hash);
+	static const char digits[] = "0123456789abcdef";
+	std::string name;
+	name.reserve(64);
+	for (uint8_t b : hash) {
+		name += digits[b >> 4];
+		name += digits[b & 15];
+	}
+	return name;
+}
+
+bool spike3_gl::impl::load_program_binary(call &c, uint64_t context, GLuint program, host_api &a)
+{
+	if (shader_cache_dir.empty() || !a.glProgramBinary || !a.glGetProgramiv) return false;
+	const std::string key = program_cache_key(context, program);
+	if (key.empty()) return false;
+	std::error_code ec;
+	const auto path = std::filesystem::u8path(shader_cache_dir) / (key + ".bin");
+	if (!std::filesystem::is_regular_file(path, ec)) return false;
+	std::ifstream in(path, std::ios::binary);
+	if (!in) return false;
+	char header[16];
+	in.read(header, 16);
+	if (!in) return false;
+	uint32_t version = 0, format = 0, blob_size = 0;
+	std::memcpy(&version, header + 4, 4);
+	std::memcpy(&format, header + 8, 4);
+	std::memcpy(&blob_size, header + 12, 4);
+	if (std::memcmp(header, "S3PB", 4) != 0 || version != 1 || blob_size == 0 || blob_size > (64u << 20)) return false;
+	std::vector<uint8_t> blob(blob_size);
+	in.read(reinterpret_cast<char *>(blob.data()), std::streamsize(blob_size));
+	if (!in || in.gcount() != std::streamsize(blob_size)) return false;
+	a.glProgramBinary(program, GLenum(format), blob.data(), GLsizei(blob.size()));
+	GLint ok = 0;
+	a.glGetProgramiv(program, GL_LINK_STATUS, &ok);
+	if (!ok) {
+		if (a.glGetError) a.glGetError();
+		return false;
+	}
+	shader_cache_hits++;
+	note_once("shader-cache-hit", "gl: persistent shader cache hit");
+	(void)c;
+	return true;
+}
+
+bool spike3_gl::impl::save_program_binary(call &c, uint64_t context, GLuint program, host_api &a)
+{
+	if (shader_cache_dir.empty() || !a.glGetProgramBinary || !a.glGetProgramiv) return false;
+	GLint len = 0;
+	a.glGetProgramiv(program, GL_PROGRAM_BINARY_LENGTH, &len);
+	if (len <= 0 || len > (64 << 20)) return false;
+	std::vector<uint8_t> blob(static_cast<size_t>(len));
+	GLsizei written = 0;
+	GLenum format = 0;
+	a.glGetProgramBinary(program, GLsizei(len), &written, &format, blob.data());
+	if (written <= 0 || written > len) return false;
+	const std::string key = program_cache_key(context, program);
+	if (key.empty()) return false;
+	std::error_code ec;
+	const auto dir = std::filesystem::u8path(shader_cache_dir);
+	std::filesystem::create_directories(dir, ec);
+	if (ec) return false;
+	char header[16];
+	std::memcpy(header, "S3PB", 4);
+	const uint32_t version = 1, fmt = uint32_t(format), sz = uint32_t(written);
+	std::memcpy(header + 4, &version, 4);
+	std::memcpy(header + 8, &fmt, 4);
+	std::memcpy(header + 12, &sz, 4);
+	const auto path = dir / (key + ".bin");
+	if (std::filesystem::exists(path, ec)) return false; // already cached
+	static std::atomic<uint64_t> seq{ 0 };
+	std::random_device rd;
+	const uint64_t token = (uint64_t(rd()) << 32) ^ uint64_t(rd()) ^ (++seq);
+	const auto tmp = dir / (key + ".tmp." + std::to_string(token));
+	{
+		std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+		if (!out) return false;
+		out.write(header, 16);
+		out.write(reinterpret_cast<const char *>(blob.data()), std::streamsize(written));
+		out.flush();
+		if (!out) { out.close(); std::filesystem::remove(tmp, ec); return false; }
+		out.close();
+		if (!out) { std::filesystem::remove(tmp, ec); return false; }
+	}
+	std::filesystem::rename(tmp, path, ec);
+	if (ec) {
+		std::error_code ignored;
+		std::filesystem::remove(tmp, ignored); // another instance may have won; never delete a good target
+		return false;
+	}
+	note_once("shader-cache-save", "gl: shader program binary cached");
+	(void)c;
+	return true;
+}
+
+void spike3_gl::impl::compile_shader_now(call &c, uint64_t context, GLuint shader, host_api &a)
+{
+	auto it = shaders.find({ context, shader });
+	if (it == shaders.end()) {
+		a.glCompileShader(shader);
+		return;
+	}
+	shader_info &si = it->second;
+	if (si.host_compiled) return;
+	a.glCompileShader(shader);
+	GLint ok = 0;
+	a.glGetShaderiv(shader, GL_COMPILE_STATUS, &ok);
+	si.host_compiled = true;
+	if (ok) return;
+	char text[2048] = {};
+	GLsizei n = 0;
+	a.glGetShaderInfoLog(shader, sizeof(text) - 1, &n, text);
+	note_once("shader" + std::to_string(shader), "gl: shader " + std::to_string(shader) + " does not compile: " + text + "\n--- source:\n" + si.source + "\n---");
+	(void)c;
+}
 
 void spike3_gl::impl::add_gles(std::vector<std::pair<std::string, spike3_hle::handler>> &fns)
 {
@@ -46,8 +210,21 @@ void spike3_gl::impl::add_gles(std::vector<std::pair<std::string, spike3_hle::ha
 		c.ret(it->second);
 	});
 	add("glActiveTexture", [this](call &c) { if (host) gl(c).glActiveTexture(GLenum(c.x(0))); });
-	add("glAttachShader", [this](call &c) { if (host) gl(c).glAttachShader(GLuint(c.x(0)), GLuint(c.x(1))); });
-	add("glBindAttribLocation", [this](call &c) { if (host) gl(c).glBindAttribLocation(GLuint(c.x(0)), GLuint(c.x(1)), c.str(2).c_str()); });
+	add("glAttachShader", [this](call &c) {
+		if (!host) return;
+		host_api &a = gl(c);
+		const GLuint p = GLuint(c.x(0)), shader = GLuint(c.x(1));
+		a.glAttachShader(p, shader);
+		auto &pi = programs[{ host_bound.context, p }];
+		if (std::find(pi.attached.begin(), pi.attached.end(), shader) == pi.attached.end()) pi.attached.push_back(shader);
+	});
+	add("glBindAttribLocation", [this](call &c) {
+		if (!host) return;
+		host_api &a = gl(c);
+		const std::string name = c.str(2);
+		a.glBindAttribLocation(GLuint(c.x(0)), GLuint(c.x(1)), name.c_str());
+		programs[{ host_bound.context, GLuint(c.x(0)) }].attribs[name] = int32_t(c.x(1));
+	});
 	add("glBindBuffer", [this](call &c) { if (host) gl(c).glBindBuffer(GLenum(c.x(0)), GLuint(c.x(1))); });
 	add("glBindFramebuffer", [this](call &c) { if (host) gl(c).glBindFramebuffer(GLenum(c.x(0)), GLuint(c.x(1))); });
 	add("glBindVertexArray", [this](call &c) { if (host) gl(c).glBindVertexArray(GLuint(c.x(0))); });
@@ -72,7 +249,14 @@ void spike3_gl::impl::add_gles(std::vector<std::pair<std::string, spike3_hle::ha
 	add("glCompileShader", [this](call &c) {
 		if (!host) return;
 		host_api &a = gl(c);
+		const uint64_t ctx = host_bound.context;
 		const GLuint shader = GLuint(c.x(0));
+		auto it = shaders.find({ ctx, shader });
+		if (it != shaders.end()) {
+			// The host compile is deferred to glLinkProgram: a cached program binary skips it too.
+			it->second.host_compiled = false;
+			return;
+		}
 		a.glCompileShader(shader);
 		GLint ok = 0;
 		a.glGetShaderiv(shader, GL_COMPILE_STATUS, &ok);
@@ -90,10 +274,17 @@ void spike3_gl::impl::add_gles(std::vector<std::pair<std::string, spike3_hle::ha
 		if (!host) return;
 		host_api &a = gl(c);
 		const GLuint p = GLuint(c.x(0));
+		const uint64_t ctx = host_bound.context;
+		if (load_program_binary(c, ctx, p, a)) return;
+		if (auto pit = programs.find({ ctx, p }); pit != programs.end())
+			for (GLuint shader : pit->second.attached) compile_shader_now(c, ctx, shader, a);
 		a.glLinkProgram(p);
 		GLint ok = 0;
 		a.glGetProgramiv(p, GL_LINK_STATUS, &ok);
-		if (ok) return;
+		if (ok) {
+			save_program_binary(c, ctx, p, a);
+			return;
+		}
 		char text[2048] = {};
 		GLsizei n = 0;
 		a.glGetProgramInfoLog(p, sizeof(text) - 1, &n, text);

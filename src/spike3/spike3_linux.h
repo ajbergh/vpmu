@@ -63,7 +63,7 @@ class spike3_linux
 public:
 	// One of the machine's files in memory (a ROM set's): its guest path, its bytes - or, with
 	// resolve, what leads to them (a zip entry's local header), followed when the game opens it
-	struct memory_file { std::string path; const uint8_t *data = nullptr; size_t size = 0; const uint8_t *(*resolve)(const uint8_t *) = nullptr; };
+	struct memory_file { std::string path; const uint8_t *data = nullptr; size_t size = 0; const uint8_t *(*resolve)(const uint8_t *, const uint8_t *, size_t) = nullptr; const uint8_t *end = nullptr; };
 
 	struct config
 	{
@@ -74,6 +74,10 @@ public:
 		std::map<std::string, std::string> links; // guest path -> what readlink() gives
 		std::vector<std::string> directories;     // empty ones the program writes into (/tmp, /run, ...)
 		std::string executable;  // guest path of the program
+		// The program's bytes when the caller already has them (a zip view or a file read once);
+		// when null, start() reads the executable into memory itself
+		const uint8_t *program_data = nullptr;
+		size_t program_size = 0;
 		// The written files the machine had (spike3_vfs::save()): the game's NVRAM files, restored over
 		// the read-only base as the program starts (the VFS is rebuilt in start())
 		std::vector<uint8_t> nvram;
@@ -228,9 +232,9 @@ private:
 	int64_t sys_clone(const uint64_t a[6], std::string &note);
 	void exit_thread(int64_t code, std::string &note);
 
-	bool load_elf(const std::vector<uint8_t> &elf, uint64_t bias, uint64_t &entry, uint64_t &phdr, uint64_t &phnum,
+	bool load_elf(const uint8_t *elf, size_t elf_size, uint64_t bias, uint64_t &entry, uint64_t &phdr, uint64_t &phnum,
 		uint64_t &image_end, std::string &interp, std::string &error);
-	static uint64_t elf_span(const std::vector<uint8_t> &elf);
+	static uint64_t elf_span(const uint8_t *elf, size_t elf_size);
 	bool build_stack(uint64_t entry, uint64_t phdr, uint64_t phnum, uint64_t interp_base, uint64_t &sp, std::string &error);
 	void add_generated(const std::string &path, const std::string &text);
 	std::string guest_absolute(const std::string &path) const;

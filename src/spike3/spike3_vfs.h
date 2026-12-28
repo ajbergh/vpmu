@@ -30,7 +30,8 @@ public:
 	{
 		const uint8_t *data = nullptr;
 		size_t size = 0;
-		const uint8_t *(*resolve)(const uint8_t *) = nullptr; // a zip entry's local header -> its bytes
+		const uint8_t *(*resolve)(const uint8_t *, const uint8_t *, size_t) = nullptr; // a zip entry's local header -> its bytes
+		const uint8_t *end = nullptr; // the archive's data limit for resolve
 		std::string host_path;
 		std::shared_ptr<std::vector<uint8_t>> written;
 	};
@@ -39,8 +40,9 @@ public:
 	// and must outlive the filesystem
 	void set_root(const std::string &host_dir) { m_root = host_dir; }
 	void add_file(const std::string &path, const uint8_t *data, size_t size,
-		const uint8_t *(*resolve)(const uint8_t *) = nullptr);
-	void add_directory(const std::string &path) { m_base_dirs.insert(path); }
+		const uint8_t *(*resolve)(const uint8_t *, const uint8_t *, size_t) = nullptr,
+		const uint8_t *resolve_end = nullptr);
+	void add_directory(const std::string &path);
 
 	type lookup(const std::string &path, uint64_t *size = nullptr) const;
 	std::vector<entry> list(const std::string &dir) const;
@@ -61,14 +63,16 @@ public:
 	bool written_empty() const { return m_written.empty() && m_dirs.empty() && m_removed.empty(); }
 
 private:
-	struct base_file { const uint8_t *data = nullptr; size_t size = 0; const uint8_t *(*resolve)(const uint8_t *) = nullptr; };
+	struct base_file { const uint8_t *data = nullptr; size_t size = 0; const uint8_t *(*resolve)(const uint8_t *, const uint8_t *, size_t) = nullptr; const uint8_t *end = nullptr; };
 	std::string m_root;
 	std::map<std::string, base_file> m_base;
+	std::map<std::string, std::map<std::string, bool>> m_base_children; // base directory -> direct children
 	std::set<std::string> m_base_dirs;   // empty base directories
 	std::map<std::string, std::shared_ptr<std::vector<uint8_t>>> m_written;
 	std::set<std::string> m_dirs;     // directories the game made
 	std::set<std::string> m_removed;  // base files and directories the game deleted
 
+	void index_base_path(const std::string &path, bool directory);
 	type base_lookup(const std::string &path, uint64_t *size) const;
 	bool removed(const std::string &path) const;
 };

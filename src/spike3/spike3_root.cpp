@@ -44,7 +44,7 @@ void configure(spike3_machine::config &mcfg, spike3_linux::config &cfg, const st
 		mcfg.list_game_files = [set, game_guest]() { return set->list(game_guest); };
 		cfg.root.clear();
 		for (const auto &e : set->entries())
-			cfg.files.push_back({ spike3_set::guest_path(e.name), e.data, e.size, e.resolve });
+			cfg.files.push_back({ spike3_set::guest_path(e.name), e.data, e.size, e.resolve, e.end });
 	} else {
 	const std::string game_dir = root + "/games/" + title;
 	mcfg.read_file = [game_dir](const std::string &name, std::vector<uint8_t> &out) { out = read_host_file(game_dir + "/" + name); return !out.empty(); };

@@ -34,13 +34,41 @@ std::string utf8(const fs::path &p)
 } // anonymous namespace
 
 void spike3_vfs::add_file(const std::string &path, const uint8_t *data, size_t size,
-	const uint8_t *(*resolve)(const uint8_t *))
+	const uint8_t *(*resolve)(const uint8_t *, const uint8_t *, size_t), const uint8_t *resolve_end)
 {
-	m_base[path] = base_file{ data, size, resolve };
+	m_base[path] = base_file{ data, size, resolve, resolve_end };
+	index_base_path(path, false);
+}
+
+void spike3_vfs::add_directory(const std::string &path)
+{
+	m_base_dirs.insert(path);
+	index_base_path(path, true);
+}
+
+// Keep each base directory's direct children, so a listing only visits that directory's entries
+void spike3_vfs::index_base_path(const std::string &path, bool directory)
+{
+	if (path.empty() || path[0] != '/') return;
+	std::string dir = "/";
+	size_t i = 1;
+	while (i < path.size()) {
+		const size_t slash = path.find('/', i);
+		const size_t end = slash == std::string::npos ? path.size() : slash;
+		if (end == i) { i++; continue; }
+		const std::string name = path.substr(i, end - i);
+		const bool last = slash == std::string::npos;
+		bool &is_dir = m_base_children[dir][name];
+		is_dir = is_dir || !last || directory;
+		dir = dir == "/" ? "/" + name : dir + "/" + name;
+		if (last) break;
+		i = end + 1;
+	}
 }
 
 bool spike3_vfs::removed(const std::string &path) const
 {
+	if (m_removed.empty()) return false;
 	// a path is gone when it, or a directory above it, was deleted and not made again since
 	for (std::string p = path; ; p = parent_of(p)) {
 		if (m_removed.count(p)) return true;
@@ -85,20 +113,26 @@ std::vector<spike3_vfs::entry> spike3_vfs::list(const std::string &dir) const
 {
 	std::map<std::string, bool> names; // name -> directory
 	const std::string prefix = dir == "/" ? "/" : dir + "/";
+	auto add = [&](const std::string &name, bool directory) {
+		if (name.empty()) return;
+		const std::string full = prefix + name;
+		if (!removed(full) || m_written.count(full) || m_dirs.count(full))
+			names[name] = names[name] || directory;
+	};
+	// The base files and directories are indexed by their direct parent
+	if (auto b = m_base_children.find(dir); b != m_base_children.end())
+		for (const auto &c : b->second) add(c.first, c.second);
+	if (!m_root.empty()) {
+		std::error_code ec;
+		for (auto it = fs::directory_iterator(fs::u8path(m_root + dir), ec); !ec && it != fs::directory_iterator(); it.increment(ec))
+			add(utf8(it->path().filename()), it->is_directory(ec));
+	}
 	auto child = [&](const std::string &path, bool directory) {
 		if (path.compare(0, prefix.size(), prefix) != 0 || path.size() == prefix.size()) return;
 		const size_t slash = path.find('/', prefix.size());
 		const std::string name = path.substr(prefix.size(), slash == std::string::npos ? std::string::npos : slash - prefix.size());
-		if (!removed(prefix + name) || m_written.count(prefix + name) || m_dirs.count(prefix + name))
-			names[name] = names[name] || directory || slash != std::string::npos;
+		add(name, directory || slash != std::string::npos);
 	};
-	for (const auto &b : m_base) child(b.first, false);
-	for (const auto &b : m_base_dirs) child(b, true);
-	if (!m_root.empty()) {
-		std::error_code ec;
-		for (auto it = fs::directory_iterator(fs::u8path(m_root + dir), ec); !ec && it != fs::directory_iterator(); it.increment(ec))
-			child(prefix + utf8(it->path().filename()), it->is_directory(ec));
-	}
 	for (const auto &w : m_written) child(w.first, false);
 	for (const auto &d : m_dirs) child(d, true);
 	std::vector<entry> out;
@@ -113,7 +147,13 @@ bool spike3_vfs::open(const std::string &path, source &out) const
 	if (w != m_written.end()) { out.written = w->second; out.size = w->second->size(); return true; }
 	if (m_dirs.count(path) || removed(path)) return false;
 	auto b = m_base.find(path);
-	if (b != m_base.end()) { out.data = b->second.data; out.size = b->second.size; out.resolve = b->second.resolve; return true; }
+	if (b != m_base.end()) {
+		out.data = b->second.data;
+		out.size = b->second.size;
+		out.resolve = b->second.resolve;
+		out.end = b->second.end;
+		return true;
+	}
 	uint64_t size = 0;
 	if (m_root.empty() || base_lookup(path, &size) != type::file) return false;
 	out.host_path = m_root + path;
@@ -133,7 +173,7 @@ std::shared_ptr<std::vector<uint8_t>> spike3_vfs::open_write(const std::string &
 	source base;
 	if (!truncate && open(path, base)) { // copy the base file up
 		if (base.data) {
-			const uint8_t *data = base.resolve ? base.resolve(base.data) : base.data;
+			const uint8_t *data = base.resolve ? base.resolve(base.data, base.end, base.size) : base.data;
 			if (data) bytes->assign(data, data + base.size);
 		}
 		else {

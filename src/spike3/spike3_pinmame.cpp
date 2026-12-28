@@ -15,6 +15,7 @@
 #include <cstring>
 #include <filesystem>
 #include <memory>
+#include <mutex>
 #ifdef _WIN32
 #define NOMINMAX
 #include <windows.h>
@@ -46,11 +47,12 @@ std::string angle()
 }
 
 struct session {
-	spike3_set set; // first: its zip mapping outlives the machine that reads it
+	std::unique_ptr<spike3_set> set; // first: its zip mapping outlives the machine that reads it
 	spike3_memory mem;
 	spike3_cpu cpu{mem};
 	spike3_linux os{cpu, mem};
 	spike3_machine board{mem};
+	std::vector<uint8_t> game_bytes; // folder-mode executable read once for its hash and the ELF load
 	std::vector<uint8_t> pixels, pixels2, saved;
 	unsigned sequence = 0, sequence2 = 0;
 	uint64_t inventory_due = 0;
@@ -60,17 +62,29 @@ struct session {
 std::unique_ptr<session> active;
 std::string table_images;
 
-bool matches(const std::string &path, const profile &p, const spike3_set *set = nullptr)
-{
-	std::vector<uint8_t> file;
-	if (set) { if (!set->read(path, file)) return false; }
-	else file = spike3_root::read_host_file(path);
-	if (file.empty()) return false;
+// The set s3_present opened is handed to the following s3_start instead of parsing it again
+std::mutex probe_lock;
+std::string probe_base, probe_stamp;
+std::unique_ptr<spike3_set> probe_set;
 
+std::string file_stamp(const std::string &path)
+{
+	std::error_code ec;
+	const uint64_t size = std::filesystem::file_size(path, ec);
+	if (ec) return {};
+	const auto time = std::filesystem::last_write_time(path, ec);
+	if (ec) return {};
+	return std::to_string(size) + ":" + std::to_string(static_cast<long long>(time.time_since_epoch().count()));
+}
+
+bool matches(const uint8_t *data, size_t size, const profile &p)
+{
+	if (!data || !size) return false;
 	uint8_t hash[32];
-	spike2_crypto::sha256(file.data(), file.size(), hash);
+	spike2_crypto::sha256(data, size, hash);
 	const char digits[] = "0123456789abcdef";
 	std::string digest;
+	digest.reserve(64);
 	for (uint8_t byte : hash) {
 		digest += digits[byte >> 4];
 		digest += digits[byte & 15];
@@ -110,11 +124,30 @@ try {
 	const auto *p = resolve(set, root, base);
 	if (!p) return 0;
 	std::error_code ec;
-	if (std::filesystem::is_directory(base, ec))
+	if (std::filesystem::is_directory(base, ec)) {
+		std::lock_guard<std::mutex> lock(probe_lock);
+		probe_set.reset();
+		probe_base.clear();
+		probe_stamp.clear();
 		return std::filesystem::is_regular_file(base + "/games/" + p->folder + "/game", ec) ? 1 : 0;
-	spike3_set zip;
+	}
+	const std::string game = std::string("/games/") + p->folder + "/game";
+	const std::string stamp = file_stamp(base);
+	{
+		std::lock_guard<std::mutex> lock(probe_lock);
+		if (probe_set && probe_base == base && (stamp.empty() || probe_stamp == stamp)) return probe_set->is_file(game) ? 1 : 0;
+		probe_set.reset();
+		probe_base.clear();
+		probe_stamp.clear();
+	}
+	auto zip = std::make_unique<spike3_set>();
 	std::string error;
-	return zip.open(base, error) && zip.is_file(std::string("/games/") + p->folder + "/game") ? 1 : 0;
+	if (!zip->open(base, error) || !zip->is_file(game)) return 0;
+	std::lock_guard<std::mutex> lock(probe_lock);
+	probe_set = std::move(zip);
+	probe_base = base;
+	probe_stamp = stamp;
+	return 1;
 } catch (const std::exception &) { return 0; }
 
 int s3_start(const char *set, const char *root, const uint8_t *nv, unsigned size, void (*log_line)(const char *))
@@ -129,18 +162,50 @@ try {
 	const std::string game = std::string("/games/") + p->folder + "/game";
 	std::error_code ec;
 	const bool folder = std::filesystem::is_directory(base, ec);
+	const uint8_t *program_data = nullptr;
+	size_t program_size = 0;
 	if (folder) {
-		if (!matches(base + game, *p)) { log_line("Missing game or executable hash mismatch"); return 0; }
+		{
+			std::lock_guard<std::mutex> lock(probe_lock);
+			probe_set.reset();
+			probe_base.clear();
+			probe_stamp.clear();
+		}
+		s.game_bytes = spike3_root::read_host_file(base + game);
+		if (s.game_bytes.empty() || !matches(s.game_bytes.data(), s.game_bytes.size(), *p)) { log_line("Missing game or executable hash mismatch"); return 0; }
+		program_data = s.game_bytes.data();
+		program_size = s.game_bytes.size();
 	} else {
-		std::string error;
-		if (!s.set.open(base, error)) { log_line(error.c_str()); return 0; }
-		if (!matches(game, *p, &s.set)) { log_line("Missing game or executable hash mismatch"); return 0; }
+		const std::string stamp = file_stamp(base);
+		{
+			std::lock_guard<std::mutex> lock(probe_lock);
+			if (probe_set && probe_base == base && (stamp.empty() || probe_stamp == stamp)) {
+				s.set = std::move(probe_set);
+				probe_base.clear();
+				probe_stamp.clear();
+			} else {
+				probe_set.reset();
+				probe_base.clear();
+				probe_stamp.clear();
+			}
+		}
+		if (!s.set) {
+			std::string error;
+			s.set = std::make_unique<spike3_set>();
+			if (!s.set->open(base, error)) { log_line(error.c_str()); return 0; }
+		}
+		if (!s.set->view(game, program_data, program_size) || !matches(program_data, program_size, *p)) {
+			log_line("Missing game or executable hash mismatch");
+			return 0;
+		}
 	}
 	if (!*p->digest) log_line("No executable hash available for this release. Version unverified.");
 	if (!s.mem.ok()) { log_line("Guest address space unavailable"); return 0; }
 	spike3_machine::config board;
 	spike3_linux::config cfg;
-	spike3_root::configure(board, cfg, base, p->folder, game, "000000", p->version, folder ? nullptr : &s.set);
+	spike3_root::configure(board, cfg, base, p->folder, game, "000000", p->version, folder ? nullptr : s.set.get());
+	cfg.program_data = program_data;
+	cfg.program_size = program_size;
 	board.boards = spike3_titles::boards_for(p->folder, p->large, p->version);
 	cfg.log = board.log = [log_line](const std::string &msg) { log_line(msg.c_str()); };
 	s.pixels.resize(S3_WIDTH * S3_HEIGHT * 4);
@@ -165,7 +230,6 @@ try {
 	s.board.start(board);
 	s.board.outputs().set_game_held(board.game_held);
 	s.board.outputs().pokemon_servos = !std::strcmp(p->folder, "pokemon_le");
-	if (!s.board.graphics().drawing()) { log_line("ANGLE unavailable. Set SPIKE3_ANGLE."); return 0; }
 	s.board.configure(cfg);
 	// The saved block: "S1ST" (as Spike 2's), a version, then two [length, u32][bytes] parts: the files
 	// the game wrote (spike3_vfs::save()) and its EEPROMs (spike3_machine::eeprom_nvram()). Sets made
@@ -212,6 +276,7 @@ try {
 			log_line(text);
 		}
 	}
+	if (!s.board.graphics().drawing()) { log_line("ANGLE unavailable. Set SPIKE3_ANGLE."); return 0; }
 	log_line(how);
 	s.inventory_due = s.os.now_ns() + 500000000;
 	active = std::move(owned);

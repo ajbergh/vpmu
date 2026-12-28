@@ -5,6 +5,8 @@
 
 #include "spike3_gl_impl.h"
 
+#include <algorithm>
+
 using namespace spike3_glhost;
 
 void spike3_gl::impl::add_gles_draw(std::vector<std::pair<std::string, spike3_hle::handler>> &fns)
@@ -111,6 +113,7 @@ void spike3_gl::impl::add_gles_draw(std::vector<std::pair<std::string, spike3_hl
 
 	add("glTransformFeedbackVaryings", [this](call &c) {
 		if (!host || c.x(1) > 1024) return;
+		host_api &a = gl(c);
 		std::vector<std::string> text(size_t(c.x(1)));
 		std::vector<const char *> names;
 		for (size_t i = 0; i < text.size(); i++) {
@@ -118,7 +121,11 @@ void spike3_gl::impl::add_gles_draw(std::vector<std::pair<std::string, spike3_hl
 			if (!c.mem().get(c.x(2) + i * 8, addr) || !c.mem().read_string(addr, text[i])) return;
 			names.push_back(text[i].c_str());
 		}
-		gl(c).glTransformFeedbackVaryings(GLuint(c.x(0)), GLsizei(names.size()), names.data(), GLenum(c.x(3)));
+		a.glTransformFeedbackVaryings(GLuint(c.x(0)), GLsizei(names.size()), names.data(), GLenum(c.x(3)));
+		auto &pi = programs[{ host_bound.context, GLuint(c.x(0)) }];
+		pi.tf_varyings = std::move(text);
+		pi.tf_set = true;
+		pi.tf_mode = uint32_t(c.x(3));
 	});
 
 	// Fences are opaque guest handles, never host addresses.
@@ -236,7 +243,25 @@ void spike3_gl::impl::add_gles_draw(std::vector<std::pair<std::string, spike3_hl
 			storage.push_back(std::move(text));
 		}
 		for (size_t i = 0; i < storage.size(); i++) strings.push_back(storage[i].c_str());
-		gl(c).glShaderSource(GLuint(c.x(0)), GLsizei(count), strings.data(), ptr_as<const GLint>(c, c.x(3), 4 * count));
+		host_api &a = gl(c);
+		a.glShaderSource(GLuint(c.x(0)), GLsizei(count), strings.data(), ptr_as<const GLint>(c, c.x(3), 4 * count));
+		std::string combined;
+		const uint64_t lengths = c.x(3);
+		for (size_t i = 0; i < storage.size(); i++) {
+			if (lengths) {
+				int32_t len = 0;
+				if (c.mem().get(lengths + 4 * i, len) && len >= 0) {
+					const size_t n = std::min<size_t>(size_t(len), storage[i].size());
+					combined.append(storage[i].data(), n);
+					continue;
+				}
+			}
+			combined += storage[i];
+		}
+		if (auto sit = shaders.find({ host_bound.context, GLuint(c.x(0)) }); sit != shaders.end()) {
+			sit->second.source = std::move(combined);
+			sit->second.host_compiled = false;
+		}
 	});
 	add_gles_queries(fns);
 }

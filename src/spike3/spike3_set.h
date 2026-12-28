@@ -23,7 +23,8 @@ public:
 		std::string name;      // its path in the set, '/' separated and root-relative
 		const uint8_t *data;   // in the mapping that lives as long as the set: its local header
 		size_t size;
-		const uint8_t *(*resolve)(const uint8_t *); // local header -> file bytes
+		const uint8_t *(*resolve)(const uint8_t *, const uint8_t *, size_t); // local header -> file bytes
+		const uint8_t *end;    // the archive's data limit for that header
 	};
 
 	spike3_set() = default;
@@ -39,10 +40,14 @@ public:
 
 	// The guest path of a set entry ("games/foo/game" -> "/games/foo/game")
 	static std::string guest_path(const std::string &name);
-	// The bytes of a zip entry whose local header is at `header`; null when it is not one
-	static const uint8_t *zip_data(const uint8_t *header);
+	// The bytes of a zip entry whose local header is at `header`; null when the header or its
+	// data range lies outside [header, end) or is not a stored-zip local header. Checked lazily
+	// on a file's first open/read, so opening a set does not touch its scattered local headers.
+	static const uint8_t *zip_data(const uint8_t *header, const uint8_t *end, size_t size);
 
 	bool is_file(const std::string &guest) const;
+	// A file's bytes in the mapping, resolved on first use (no copy)
+	bool view(const std::string &guest, const uint8_t *&data, size_t &size) const;
 	bool read(const std::string &guest, std::vector<uint8_t> &out) const;
 	// Direct child names of a guest directory (files and implied directories), sorted
 	std::vector<std::string> list(const std::string &guest_dir) const;

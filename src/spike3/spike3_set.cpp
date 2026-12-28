@@ -145,6 +145,7 @@ bool spike3_set::open_zip(const std::string &path, std::string &error)
 		count = u64(z, size_t(e64) + 32);
 		cd = u64(z, size_t(e64) + 48);
 	}
+	if (cd > size) { error = path + ": bad central directory"; return false; }
 	m_entries.clear();
 	m_dirs.clear();
 	m_by_guest.clear();
@@ -173,22 +174,24 @@ bool spike3_set::open_zip(const std::string &path, std::string &error)
 		}
 		if (!valid_entry_name(name)) { error = path + ": unsafe entry name " + name; return false; }
 		if (method != 0) { error = path + ": " + name + " is compressed (a Spike 3 set is stored)"; return false; }
-		if (local + 30 > cd || u32(z, size_t(local)) != 0x04034b50) { error = path + ": bad local header for " + name; return false; }
-		const uint64_t local_name = u16(z, size_t(local) + 26), local_extra = u16(z, size_t(local) + 28);
-		const uint64_t data_at = local + 30 + local_name + local_extra;
-		if (data_at > cd || length > cd - data_at) { error = path + ": " + name + " runs past the archive"; return false; }
+		// The scattered local header is validated when the file is first opened (zip_data)
+		if (local > cd || cd - local < 30) { error = path + ": bad local header for " + name; return false; }
+		if (length > cd - local - 30) { error = path + ": " + name + " runs past the archive"; return false; }
 		const std::string guest = guest_path(name);
 		if (m_by_guest.count(guest)) { error = path + ": duplicate entry " + name; return false; }
 		m_by_guest[guest] = m_entries.size();
-		m_entries.push_back({ name, z + local, size_t(length), &zip_data });
+		m_entries.push_back({ name, z + local, size_t(length), &zip_data, z + cd });
 	}
 	return true;
 }
 
-const uint8_t *spike3_set::zip_data(const uint8_t *header)
+const uint8_t *spike3_set::zip_data(const uint8_t *header, const uint8_t *end, size_t size)
 {
+	if (!header || !end || header > end || size_t(end - header) < 30) return nullptr;
 	if (u32(header, 0) != 0x04034b50) return nullptr;
-	return header + 30 + u16(header, 26) + u16(header, 28);
+	const uint64_t data_at = 30ull + u16(header, 26) + u16(header, 28);
+	if (data_at > size_t(end - header) || size > size_t(end - header) - data_at) return nullptr;
+	return header + data_at;
 }
 
 bool spike3_set::is_file(const std::string &guest) const
@@ -196,14 +199,24 @@ bool spike3_set::is_file(const std::string &guest) const
 	return m_by_guest.find(guest_path(guest)) != m_by_guest.end();
 }
 
-bool spike3_set::read(const std::string &guest, std::vector<uint8_t> &out) const
+bool spike3_set::view(const std::string &guest, const uint8_t *&data, size_t &size) const
 {
 	const auto it = m_by_guest.find(guest_path(guest));
 	if (it == m_by_guest.end()) return false;
 	const entry &e = m_entries[it->second];
-	const uint8_t *data = e.resolve ? e.resolve(e.data) : e.data;
-	if (!data) return false;
-	out.assign(data, data + e.size);
+	const uint8_t *bytes = e.resolve ? e.resolve(e.data, e.end, e.size) : e.data;
+	if (!bytes) return false;
+	data = bytes;
+	size = e.size;
+	return true;
+}
+
+bool spike3_set::read(const std::string &guest, std::vector<uint8_t> &out) const
+{
+	const uint8_t *data = nullptr;
+	size_t size = 0;
+	if (!view(guest, data, size)) return false;
+	out.assign(data, data + size);
 	return true;
 }
 
@@ -211,9 +224,10 @@ std::vector<std::string> spike3_set::list(const std::string &guest_dir) const
 {
 	const std::string prefix = guest_dir == "/" ? "/" : guest_dir + "/";
 	std::set<std::string> names;
-	for (const auto &kv : m_by_guest) {
-		const std::string &path = kv.first;
-		if (path.compare(0, prefix.size(), prefix) != 0 || path.size() == prefix.size()) continue;
+	auto it = m_by_guest.lower_bound(prefix);
+	for (; it != m_by_guest.end() && it->first.compare(0, prefix.size(), prefix) == 0; ++it) {
+		const std::string &path = it->first;
+		if (path.size() == prefix.size()) continue;
 		const size_t slash = path.find('/', prefix.size());
 		names.insert(path.substr(prefix.size(), slash == std::string::npos ? std::string::npos : slash - prefix.size()));
 	}

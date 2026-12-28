@@ -8,8 +8,13 @@
 #include "spike3_hle_gl.h"
 #include "spike3_hle_video.h"
 
+#include <atomic>
+#include <condition_variable>
 #include <map>
+#include <mutex>
 #include <set>
+#include <thread>
+#include <utility>
 
 struct spike3_gl::impl
 {
@@ -36,6 +41,61 @@ struct spike3_gl::impl
 		std::shared_ptr<const spike3_video_frames::frame> video; // the decoded picture a sentinel fd names
 	};
 
+	// ANGLE starts on a worker thread (its eglInitialize/context creation is the slow part of host
+	// bring-up). Any host GL use waits for that thread to finish, while the guest's own dynamic linker
+	// and Godot startup run in the meantime.
+	struct host_state
+	{
+		mutable std::mutex lock;
+		mutable std::condition_variable cv;
+		mutable std::atomic<bool> ready{ false }, ok{ false }, notified{ false };
+		std::function<void ()> on_ready; // main-thread callback (flushes worker-queued log lines)
+		bool wait() const
+		{
+			if (!ready.load(std::memory_order_acquire)) {
+				std::unique_lock<std::mutex> lk(lock);
+				cv.wait(lk, [this] { return ready.load(std::memory_order_acquire); });
+			}
+			if (!notified.exchange(true, std::memory_order_acq_rel) && on_ready) on_ready();
+			return ok.load(std::memory_order_acquire);
+		}
+		operator bool() const { return wait(); }
+		bool available() const { return !ready.load(std::memory_order_acquire) || ok.load(std::memory_order_acquire); }
+		void finish(bool success)
+		{
+			{
+				std::lock_guard<std::mutex> lk(lock);
+				ok.store(success, std::memory_order_relaxed);
+				ready.store(true, std::memory_order_release);
+			}
+			cv.notify_all();
+		}
+		void reset()
+		{
+			std::lock_guard<std::mutex> lk(lock);
+			ready.store(false, std::memory_order_relaxed);
+			ok.store(false, std::memory_order_relaxed);
+			notified.store(false, std::memory_order_relaxed);
+		}
+	};
+
+	// The game's shaders and programs, as the persistent shader-binary cache sees them
+	struct shader_info
+	{
+		uint32_t type = 0;
+		std::string source;
+		bool host_compiled = false;
+		bool deleted = false;
+	};
+	struct program_info
+	{
+		std::vector<GLuint> attached;
+		std::map<std::string, int32_t> attribs;
+		std::vector<std::string> tf_varyings;
+		bool tf_set = false;
+		uint32_t tf_mode = 0;
+	};
+
 	// A frame's readback: pixel buffers in turn, each behind a fence, so a read does not wait for the GPU
 	static constexpr int PBOS = 4;
 	struct readback
@@ -51,7 +111,9 @@ struct spike3_gl::impl
 	spike3_video_frames *video = nullptr;   // the clips' published pictures (cfg.video_frames)
 	std::function<void (const std::string &)> log_fn;
 	host_api api;
-	bool host = false;              // ANGLE is loaded and drawing
+	host_state host;                // ANGLE is loaded and drawing (waits for host_init on first use)
+	bool host_libs = false;         // the host's EGL/GLES libraries loaded
+	std::thread host_init;
 	void *window_surface = nullptr;
 	void *display = nullptr, *config = nullptr, *pbuffer = nullptr;
 	bool read_bgra = false;         // the host reads pixels back as b,g,r,a (GL_EXT_read_format_bgra)
@@ -82,6 +144,12 @@ struct spike3_gl::impl
 	// replace the pixels with glTexSubImage2D instead of reallocating the texture every frame
 	std::map<GLuint, std::pair<uint32_t, uint32_t>> video_textures;
 	std::map<uint64_t, GLuint> bound_2d;   // current 2D texture binding of each host context
+	std::map<std::pair<uint64_t, GLuint>, shader_info> shaders;
+	std::map<std::pair<uint64_t, GLuint>, program_info> programs;
+	std::string shader_env, shader_cache_dir;
+	uint64_t shader_cache_hits = 0, shader_cache_misses = 0;
+	std::mutex log_queue_lock;
+	std::vector<std::string> pending_logs;
 	uint64_t next_image = 0xdeadbeef0000ull;
 	uint32_t next_fd = 0x4000;
 	uint64_t next_sync = 0xfee70000ull;
@@ -97,7 +165,7 @@ struct spike3_gl::impl
 	void log(const std::string &line) const { if (log_fn) log_fn(line); }
 
 	// ---- the host (spike3_hle_gl.cpp)
-	bool start_host();
+	bool start_host_loaded();
 	void make_current(uint64_t context);
 	host_api &gl(call &c);               // the calling thread's context, current on the host
 	bool no_program(call &c);
@@ -116,6 +184,18 @@ struct spike3_gl::impl
 	void add_gles_objects(std::vector<std::pair<std::string, spike3_hle::handler>> &fns);
 	void add_gles_draw(std::vector<std::pair<std::string, spike3_hle::handler>> &fns);
 	void add_gles_queries(std::vector<std::pair<std::string, spike3_hle::handler>> &fns);
+
+	// ---- worker-queued GL log lines, flushed on the owning thread
+	void queue_log(const std::string &line);
+	void flush_logs();
+
+	// ---- the persistent shader-program cache (spike3_hle_gl_gles.cpp)
+	std::string program_cache_key(uint64_t context, GLuint program) const;
+	bool load_program_binary(call &c, uint64_t context, GLuint program, host_api &a);
+	bool save_program_binary(call &c, uint64_t context, GLuint program, host_api &a);
+	void compile_shader_now(call &c, uint64_t context, GLuint shader, host_api &a);
+	void prune_shaders(uint64_t context);
+	void prune_context(uint64_t context);
 
 	// A guest pointer as a host pointer: guest memory is one host block
 	static void *ptr(call &c, uint64_t addr, uint64_t len = 1) { return addr ? c.mem().host(addr, len, false) : nullptr; }

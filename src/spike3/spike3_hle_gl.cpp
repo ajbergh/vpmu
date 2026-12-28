@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 
 using namespace spike3_glhost;
 
@@ -21,12 +22,40 @@ constexpr uint64_t ROOT = 1;
 const EGLint PBUFFER_CONFIG[] = { EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE, 8, EGL_DEPTH_SIZE, 24,
 	EGL_STENCIL_SIZE, 8, EGL_SURFACE_TYPE, EGL_PBUFFER_BIT, EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT, EGL_NONE };
 
+// A persistent per-user cache directory for linked shader programs. SPIKE3_SHADER_CACHE overrides it
+// (empty or "0" disables the cache). Cache paths are kept as UTF-8 consistently on all platforms.
+std::string path_utf8(const std::filesystem::path &p)
+{
+	const auto s = p.u8string();
+	return std::string(s.begin(), s.end());
+}
+
+std::string shader_cache_path()
+{
+	namespace fs = std::filesystem;
+	if (const char *env = std::getenv("SPIKE3_SHADER_CACHE")) {
+		if (!*env || !std::strcmp(env, "0")) return "";
+		return path_utf8(fs::path(env));
+	}
+#ifdef _WIN32
+	if (const char *local = std::getenv("LOCALAPPDATA"); local && *local) return path_utf8(fs::path(local) / "VPMU" / "shader-cache");
+	if (const char *temp = std::getenv("TEMP"); temp && *temp) return path_utf8(fs::path(temp) / "VPMU" / "shader-cache");
+#else
+	if (const char *xdg = std::getenv("XDG_CACHE_HOME"); xdg && *xdg) return path_utf8(fs::path(xdg) / "vpmu" / "shader-cache");
+	if (const char *home = std::getenv("HOME"); home && *home) return path_utf8(fs::path(home) / ".cache" / "vpmu" / "shader-cache");
+	if (const char *temp = std::getenv("TMPDIR"); temp && *temp) return path_utf8(fs::path(temp) / "vpmu-shader-cache");
+#endif
+	return {};
+}
+
 } // anonymous namespace
 
 spike3_gl::spike3_gl(spike3_drm &drm) : m_impl(std::make_unique<impl>(drm)) {}
 spike3_gl::~spike3_gl()
 {
 	auto &s = *m_impl;
+	if (s.host_init.joinable()) s.host_init.join();
+	s.flush_logs();
 	if (!s.display || !s.api.eglMakeCurrent) return;
 	if (s.host_bound.context) s.api.eglMakeCurrent(s.display, nullptr, nullptr, nullptr);
 	for (const auto &item : s.contexts) if (item.second) s.api.eglDestroyContext(s.display, item.second);
@@ -36,7 +65,11 @@ spike3_gl::~spike3_gl()
 
 uint64_t spike3_gl::delivered() const { return m_impl->delivered; }
 
-bool spike3_gl::drawing() const { return m_impl->host; }
+bool spike3_gl::drawing() const
+{
+	m_impl->flush_logs();
+	return m_impl->host_libs && m_impl->host.available();
+}
 uint64_t spike3_gl::frames() const { return m_impl->flips; }
 
 void spike3_gl::impl::note_once(const std::string &key, const std::string &line)
@@ -46,16 +79,34 @@ void spike3_gl::impl::note_once(const std::string &key, const std::string &line)
 	log(line);
 }
 
-bool spike3_gl::impl::start_host()
+void spike3_gl::impl::queue_log(const std::string &line)
 {
-	std::string error;
-	if (cfg.gl_dir.empty()) return false;
-	if (!open_host(api, cfg.gl_dir, error)) { log("gl: " + error + " - nothing is drawn"); return false; }
+	std::lock_guard<std::mutex> lock(log_queue_lock);
+	pending_logs.push_back(line);
+}
+
+void spike3_gl::impl::flush_logs()
+{
+	std::vector<std::string> lines;
+	{
+		std::lock_guard<std::mutex> lock(log_queue_lock);
+		lines.swap(pending_logs);
+	}
+	for (const std::string &line : lines) log(line);
+}
+
+bool spike3_gl::impl::start_host_loaded()
+{
+	auto fail = [this](const std::string &line) {
+		queue_log(line);
+		host.finish(false);
+		return false;
+	};
 	display = api.eglGetDisplay(nullptr);
 	EGLint major = 0, minor = 0, n = 0;
-	if (!display || !api.eglInitialize(display, &major, &minor)) { log("gl: eglInitialize failed - nothing is drawn"); return false; }
+	if (!display || !api.eglInitialize(display, &major, &minor)) return fail("gl: eglInitialize failed - nothing is drawn");
 	api.eglBindAPI(EGL_OPENGL_ES_API);
-	if (!api.eglChooseConfig(display, PBUFFER_CONFIG, &config, 1, &n) || n < 1) { log("gl: no EGL config for an OpenGL ES 3 pbuffer - nothing is drawn"); return false; }
+	if (!api.eglChooseConfig(display, PBUFFER_CONFIG, &config, 1, &n) || n < 1) return fail("gl: no EGL config for an OpenGL ES 3 pbuffer - nothing is drawn");
 	const EGLint pb[] = { EGL_WIDTH, 16, EGL_HEIGHT, 16, EGL_NONE };
 	pbuffer = api.eglCreatePbufferSurface(display, config, pb);
 	// ES 3.1 as the game's board has it, else 3.0
@@ -66,28 +117,40 @@ bool spike3_gl::impl::start_host()
 		root = api.eglCreateContext(display, config, nullptr, attrs);
 		minor_got = m;
 	}
-	if (!pbuffer || !root) { log("gl: the host's context could not be made - nothing is drawn"); return false; }
+	if (!pbuffer || !root) return fail("gl: the host's context could not be made - nothing is drawn");
 	contexts[ROOT] = root;
 	share_root = root;
-	if (!api.eglMakeCurrent(display, pbuffer, pbuffer, root)) { log("gl: eglMakeCurrent failed - nothing is drawn"); return false; }
+	if (!api.eglMakeCurrent(display, pbuffer, pbuffer, root)) return fail("gl: eglMakeCurrent failed - nothing is drawn");
 	host_bound.context = ROOT;
 	if (cfg.native_window) {
 		window_surface = api.eglCreateWindowSurface(display, config, cfg.native_window, nullptr);
 		if (window_surface && api.eglMakeCurrent(display, window_surface, window_surface, root)) {
 			api.eglSwapInterval(display, 0); // the emulation loop owns the playback clock
-			log("gl: direct EGL window presentation");
+			queue_log("gl: direct EGL window presentation");
 		} else {
 			if (window_surface) api.eglDestroySurface(display, window_surface);
 			window_surface = nullptr;
-			log("gl: window surface unavailable, using CPU readback");
+			queue_log("gl: window surface unavailable, using CPU readback");
 		}
 	}
 	const char *ext = reinterpret_cast<const char *>(api.glGetString(GL_EXTENSIONS));
 	const char *renderer = reinterpret_cast<const char *>(api.glGetString(GL_RENDERER));
+	const char *vendor = reinterpret_cast<const char *>(api.glGetString(GL_VENDOR));
+	const char *version = reinterpret_cast<const char *>(api.glGetString(GL_VERSION));
+	const char *shading = reinterpret_cast<const char *>(api.glGetString(GL_SHADING_LANGUAGE_VERSION));
 	etc1 = ext && std::strstr(ext, "GL_OES_compressed_ETC1_RGB8_texture");
 	read_bgra = ext && std::strstr(ext, "GL_EXT_read_format_bgra");
-	log("gl: ANGLE EGL " + std::to_string(major) + "." + std::to_string(minor) + ", OpenGL ES 3." + std::to_string(minor_got) + " on " +
+	shader_env = "spike3-shader-cache-v1\n";
+	shader_env += std::string(vendor ? vendor : "") + "\n" + (renderer ? renderer : "") + "\n" +
+		(version ? version : "") + "\n" + (shading ? shading : "") + "\n";
+	shader_cache_dir = shader_cache_path();
+	queue_log("gl: ANGLE EGL " + std::to_string(major) + "." + std::to_string(minor) + ", OpenGL ES 3." + std::to_string(minor_got) + " on " +
 		(renderer ? renderer : "?") + " - the LCD is drawn by the host" + (read_bgra ? "" : "; frames read back as RGBA"));
+	// The context is shared; unbind it from this init thread so the emulation thread binds it on first use
+	if (api.eglMakeCurrent && !api.eglMakeCurrent(display, nullptr, nullptr, nullptr))
+		return fail("gl: eglMakeCurrent failed - nothing is drawn");
+	host_bound.context = 0;
+	host.finish(true);
 	return true;
 }
 
@@ -108,6 +171,7 @@ spike3_glhost::host_api &spike3_gl::impl::gl(call &c)
 {
 	auto it = bound.find(c.tid());
 	if (it != bound.end()) make_current(it->second.context);
+	else if (host_bound.context == 0) make_current(ROOT);
 	return api;
 }
 
@@ -311,12 +375,30 @@ std::vector<spike3_hle::stand_in> spike3_gl::libraries()
 bool spike3_gl::start(const display_config &cfg, std::function<void (const std::string &)> log)
 {
 	impl &s = *m_impl;
+	if (s.host_init.joinable()) s.host_init.join();
+	s.flush_logs();
 	s.cfg = cfg;
 	s.video = cfg.video_frames;
 	s.log_fn = std::move(log);
 	s.video_textures.clear();
 	s.bound_2d.clear();
-	s.host = s.start_host();
+	s.shaders.clear();
+	s.programs.clear();
+	s.shader_env.clear();
+	s.shader_cache_dir.clear();
+	s.shader_cache_hits = s.shader_cache_misses = 0;
+	s.host.reset();
+	s.host.on_ready = [&s] { s.flush_logs(); };
+	s.host_libs = false;
 	s.drm.on_show([&s](uint32_t crtc, uint32_t fb, bool page_flip, uint64_t now_ns) { s.present(crtc, fb, page_flip, now_ns); });
-	return s.host;
+	std::string error;
+	if (cfg.gl_dir.empty()) { s.host.finish(false); return false; }
+	if (!open_host(s.api, cfg.gl_dir, error)) {
+		s.log("gl: " + error + " - nothing is drawn");
+		s.host.finish(false);
+		return false;
+	}
+	s.host_libs = true;
+	s.host_init = std::thread([&s] { s.start_host_loaded(); });
+	return true;
 }

@@ -6,6 +6,8 @@
 #include "spike3_gl_impl.h"
 #include "../spike2/spike2_s3tc.h"
 
+#include <algorithm>
+
 using namespace spike3_glhost;
 
 namespace {
@@ -16,6 +18,30 @@ constexpr GLenum GL_S3TC_FIRST = 0x83F0, GL_S3TC_LAST = 0x83F3;
 GLenum target_of(uint64_t t) { return t == GL_TEXTURE_EXTERNAL_OES ? GL_TEXTURE_2D : GLenum(t); }
 
 } // anonymous namespace
+
+void spike3_gl::impl::prune_shaders(uint64_t context)
+{
+	for (auto it = shaders.begin(); it != shaders.end();) {
+		if (it->first.first != context || !it->second.deleted) { ++it; continue; }
+		bool attached = false;
+		for (const auto &p : programs) {
+			if (p.first.first != context) continue;
+			if (std::find(p.second.attached.begin(), p.second.attached.end(), it->first.second) != p.second.attached.end()) { attached = true; break; }
+		}
+		if (attached) ++it;
+		else it = shaders.erase(it);
+	}
+}
+
+void spike3_gl::impl::prune_context(uint64_t context)
+{
+	for (auto it = shaders.begin(); it != shaders.end();) {
+		if (it->first.first == context) it = shaders.erase(it); else ++it;
+	}
+	for (auto it = programs.begin(); it != programs.end();) {
+		if (it->first.first == context) it = programs.erase(it); else ++it;
+	}
+}
 
 void spike3_gl::impl::add_gles_objects(std::vector<std::pair<std::string, spike3_hle::handler>> &fns)
 {
@@ -37,11 +63,52 @@ void spike3_gl::impl::add_gles_objects(std::vector<std::pair<std::string, spike3
 		}
 		gl(c).glDeleteTextures(GLsizei(c.x(0)), names);
 	});
-	add("glCreateProgram", [this](call &c) { c.ret(host ? gl(c).glCreateProgram() : 1); });
-	add("glCreateShader", [this](call &c) { c.ret(host ? gl(c).glCreateShader(GLenum(c.x(0))) : 1); });
-	add("glDeleteProgram", [this](call &c) { if (host) gl(c).glDeleteProgram(GLuint(c.x(0))); });
-	add("glDeleteShader", [this](call &c) { if (host) gl(c).glDeleteShader(GLuint(c.x(0))); });
-	add("glDetachShader", [this](call &c) { if (host) gl(c).glDetachShader(GLuint(c.x(0)), GLuint(c.x(1))); });
+	add("glCreateProgram", [this](call &c) {
+		if (!host) { c.ret(1); return; }
+		host_api &a = gl(c);
+		const GLuint p = a.glCreateProgram();
+		if (p) programs[{ host_bound.context, p }] = program_info{};
+		c.ret(p);
+	});
+	add("glCreateShader", [this](call &c) {
+		if (!host) { c.ret(1); return; }
+		host_api &a = gl(c);
+		const uint32_t type = uint32_t(c.x(0));
+		const GLuint shader = a.glCreateShader(GLenum(type));
+		if (shader) {
+			shader_info si;
+			si.type = type;
+			shaders[{ host_bound.context, shader }] = std::move(si);
+		}
+		c.ret(shader);
+	});
+	add("glDeleteProgram", [this](call &c) {
+		if (!host) return;
+		host_api &a = gl(c);
+		const GLuint p = GLuint(c.x(0));
+		a.glDeleteProgram(p);
+		programs.erase({ host_bound.context, p });
+		prune_shaders(host_bound.context);
+	});
+	add("glDeleteShader", [this](call &c) {
+		if (!host) return;
+		host_api &a = gl(c);
+		const GLuint shader = GLuint(c.x(0));
+		a.glDeleteShader(shader);
+		if (auto it = shaders.find({ host_bound.context, shader }); it != shaders.end()) it->second.deleted = true;
+		prune_shaders(host_bound.context);
+	});
+	add("glDetachShader", [this](call &c) {
+		if (!host) return;
+		host_api &a = gl(c);
+		const GLuint p = GLuint(c.x(0)), shader = GLuint(c.x(1));
+		a.glDetachShader(p, shader);
+		if (auto pit = programs.find({ host_bound.context, p }); pit != programs.end()) {
+			auto &v = pit->second.attached;
+			v.erase(std::remove(v.begin(), v.end(), shader), v.end());
+		}
+		prune_shaders(host_bound.context);
+	});
 	add("glBindTexture", [this](call &c) {
 		if (!host) return;
 		host_api &a = gl(c);
