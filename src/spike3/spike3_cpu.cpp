@@ -127,6 +127,7 @@ struct spike3_cpu::jit_holder
 	struct warm_entry { uint64_t desc; uint32_t len; uint32_t sum; };
 	bool warm_on = false;
 	std::vector<warm_entry> warm_all;             // every block known: the list given at the start, then this run's new ones
+	std::vector<uint8_t> warm_compiled;           // parallel to warm_all: compiled this run already
 	size_t warm_given = 0;                        // how many of them came with the list
 	std::unordered_map<uint64_t, size_t> warm_index; // descriptor -> entry in warm_all
 	std::vector<warm_entry> warm_pending;         // from the list, not translated yet
@@ -136,7 +137,8 @@ struct spike3_cpu::jit_holder
 	bool warm_inside = false;
 	uint64_t resident = 0, deferred = 0, capacity_stops = 0;
 	// Opt-in diagnostics (VPMU_JIT_STATS=<file>)
-	std::string stats_path;
+	std::string stats_path, dump_path;
+	std::vector<uint64_t> warm_made_desc;
 	uint64_t set_blocks_us = 0, warm_calls = 0, warm_wall_us = 0, warm_validate_us = 0, warm_precompile_us = 0, warm_precompile_calls = 0;
 	uint64_t observed_demand_blocks = 0, observed_demand_ns = 0, observed_warm_blocks = 0, observed_warm_ns = 0;
 };
@@ -193,6 +195,7 @@ spike3_cpu::spike3_cpu(spike3_memory &mem)
 		// VPMU_JITWARM=1 on elsewhere (when it is off nothing is recorded either)
 		const char *env = std::getenv("VPMU_JITWARM");
 		jit_holder &h = *m_jit;
+		if (const char *dump = std::getenv("VPMU_JIT_DUMP"); dump && *dump) h.dump_path = dump;
 		if (const char *stats = std::getenv("VPMU_JIT_STATS"); stats && *stats) {
 			h.stats_path = stats;
 			h.jit->ObserveTranslations([&h](uint64_t, uint64_t ns, size_t, size_t) {
@@ -217,11 +220,13 @@ spike3_cpu::spike3_cpu(spike3_memory &mem)
 				// The guest code at this descriptor changed since the saved list was made: replace the stale
 				// checksum; warm() reads the current entry from warm_all through warm_index.
 				h.warm_all[known->second] = e;
+				h.warm_compiled[known->second] = 1;
 				return;
 			}
 			if (h.warm_all.size() >= WARM_MAX) return;
 			h.warm_index.emplace(desc, h.warm_all.size());
 			h.warm_all.push_back(e);
+			h.warm_compiled.push_back(1);
 		});
 	}
 #endif
@@ -248,6 +253,7 @@ size_t spike3_cpu::set_blocks(const uint8_t *data, size_t size)
 		if (e.len && e.len <= WARM_MAX_LEN && (e.desc & 3) == 0 && !h.warm_index.count(e.desc)) {
 			h.warm_index.emplace(e.desc, h.warm_all.size());
 			h.warm_all.push_back(e);
+			h.warm_compiled.push_back(0);
 		}
 	}
 	h.warm_given = h.warm_all.size();
@@ -322,8 +328,14 @@ int spike3_cpu::warm(int budget_us, uint64_t guest_ms)
 			h.warm_next_ms = guest_ms + 1000;
 			break;
 		}
-		jit_holder::warm_entry e = h.warm_pending[h.warm_pos++];
-		if (const auto known = h.warm_index.find(e.desc); known != h.warm_index.end()) e = h.warm_all[known->second];
+		const jit_holder::warm_entry pending = h.warm_pending[h.warm_pos++];
+		jit_holder::warm_entry e = pending;
+		size_t entry_index = SIZE_MAX;
+		if (const auto known = h.warm_index.find(e.desc); known != h.warm_index.end()) {
+			entry_index = known->second;
+			if (entry_index < h.warm_compiled.size() && h.warm_compiled[entry_index]) { ++h.resident; continue; }
+			e = h.warm_all[entry_index];
+		}
 		const uint64_t pc = e.desc & WARM_PC_MASK;
 		// only code that is there now and is what ran last time; the rest waits for a later pass
 		const auto validate_begin = timing ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
@@ -336,8 +348,11 @@ int spike3_cpu::warm(int budget_us, uint64_t guest_ms)
 			h.warm_precompile_us += uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - compile_begin).count());
 			++h.warm_precompile_calls;
 		}
-		if (compiled) made++;
-		else ++h.resident;
+		if (compiled) {
+			made++;
+			if (entry_index < h.warm_compiled.size()) h.warm_compiled[entry_index] = 1;
+			if (!h.dump_path.empty()) h.warm_made_desc.push_back(e.desc);
+		} else ++h.resident;
 	}
 	h.warm_inside = false;
 	if (timing) h.warm_wall_us += uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start).count());
@@ -379,6 +394,14 @@ spike3_cpu::~spike3_cpu()
 			(unsigned long long)h.jit->WholeCacheClears(), (unsigned long long)h.jit->RangeInvalidations(),
 			h.jit->TranslationSpace());
 		std::fclose(out);
+	}
+	if (!h.dump_path.empty()) {
+		if (FILE *out = std::fopen(h.dump_path.c_str(), "wb")) {
+			const uint64_t count = h.warm_made_desc.size();
+			std::fwrite(&count, sizeof(count), 1, out);
+			if (count) std::fwrite(h.warm_made_desc.data(), sizeof(uint64_t), size_t(count), out);
+			std::fclose(out);
+		}
 	}
 #endif
 }
