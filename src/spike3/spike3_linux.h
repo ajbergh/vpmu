@@ -191,6 +191,8 @@ private:
 	uint64_t m_image_end = 0; // the program's segments' end (all of them, data too)
 	uint64_t m_program_bias = 0; // where the program was loaded
 	std::vector<std::pair<uint64_t, uint64_t>> m_code_ranges; // every executable segment loaded, for backtraces
+	friend struct spike3_linux_test_access;
+
 	std::vector<std::unique_ptr<thread>> m_threads;
 	thread *m_current = nullptr;
 	thread *m_cpu_thread = nullptr; // thread whose live context is currently in m_cpu

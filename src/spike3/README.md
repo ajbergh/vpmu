@@ -125,9 +125,10 @@ Pass absolute paths for the script and DLL. Use one process per set.
 python "$repo/src/spike3/test_host.py" "$build/Release/vpmu64.dll" acdr_087h
 ```
 
-To run the JIT translate-ahead, LCD readback and audio HLE regression tests and all five
-`test_host.py` sets together automatically, build the `spike3_test_jit`, `spike3_test_lcd`,
-`spike3_test_audio` and `vpmu_plugin` targets and use the default suite runner:
+To run the thread-context, JIT translate-ahead, LCD readback and audio HLE regression tests and all
+five `test_host.py` sets together automatically, build the `spike3_test_threads`,
+`spike3_test_jit`, `spike3_test_lcd`, `spike3_test_audio` and `vpmu_plugin` targets and use the
+default suite runner:
 
 ```powershell
 python "$repo/src/spike3/test_suite.py" --dll "$build/Release/vpmu64.dll" --roms "$roms"

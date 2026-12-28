@@ -1,7 +1,7 @@
 # license:BSD-3-Clause
 """Default Spike 3 regression runner.
 
-Runs the JIT translate-ahead test (spike3_test_jit), the LCD readback test
+Runs the thread-context test (spike3_test_threads), the JIT translate-ahead test (spike3_test_jit), the LCD readback test
 (spike3_test_lcd), the audio HLE test (spike3_test_audio), and then the full
 five-set test_host.py suite, each in a fresh temporary working directory:
 
@@ -9,7 +9,7 @@ five-set test_host.py suite, each in a fresh temporary working directory:
         --roms D:\\VPinballX-10.9.0\\PinMAME\\roms
 
 The DLL path defaults to the usual Release build output when found, and the test
-executables default to spike3_test_jit/spike3_test_lcd/spike3_test_audio beside it. Set SPIKE3_ROMS to avoid
+executables default to spike3_test_threads/spike3_test_jit/spike3_test_lcd/spike3_test_audio beside it. Set SPIKE3_ROMS to avoid
 passing --roms on every run; set SPIKE3_ANGLE/SPIKE3_FFMPEG as for test_host.py.
 """
 import argparse
@@ -47,6 +47,11 @@ def default_lcd(dll):
     return dll.parent / name
 
 
+def default_threads(dll):
+    name = 'spike3_test_threads.exe' if os.name == 'nt' else 'spike3_test_threads'
+    return dll.parent / name
+
+
 def default_jit(dll):
     name = 'spike3_test_jit.exe' if os.name == 'nt' else 'spike3_test_jit'
     return dll.parent / name
@@ -79,8 +84,9 @@ def remove_work(work, linked_roms):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description='Run spike3_test_jit, spike3_test_lcd, spike3_test_audio and the full test_host.py suite')
+    parser = argparse.ArgumentParser(description='Run spike3_test_threads, spike3_test_jit, spike3_test_lcd, spike3_test_audio and the full test_host.py suite')
     parser.add_argument('--dll', default=None, help='path to vpmu64.dll / libvpmu.so')
+    parser.add_argument('--threads', default=None, help='path to spike3_test_threads executable')
     parser.add_argument('--jit', default=None, help='path to spike3_test_jit executable')
     parser.add_argument('--lcd', default=None, help='path to spike3_test_lcd executable')
     parser.add_argument('--audio', default=None, help='path to spike3_test_audio executable')
@@ -95,6 +101,9 @@ def main(argv=None):
     dll = Path(args.dll) if args.dll else default_dll()
     if not dll.is_file():
         raise SystemExit(f'Plugin library not found: {dll}')
+    threads = Path(args.threads) if args.threads else default_threads(dll)
+    if not threads.is_file():
+        raise SystemExit(f'Thread test not found: {threads} (build the spike3_test_threads target)')
     jit = Path(args.jit) if args.jit else default_jit(dll)
     if not jit.is_file():
         raise SystemExit(f'JIT test not found: {jit} (build the spike3_test_jit target)')
@@ -114,6 +123,11 @@ def main(argv=None):
 
     env = os.environ.copy()
     results = []
+
+    print(f'=== spike3_test_threads ===', flush=True)
+    threads_result = subprocess.run([str(threads)], env=env)
+    results.append(('spike3_test_threads', threads_result.returncode))
+    print(f'=== spike3_test_threads rc={threads_result.returncode} ===', flush=True)
 
     print(f'=== spike3_test_jit ===', flush=True)
     jit_result = subprocess.run([str(jit)], env=env)
