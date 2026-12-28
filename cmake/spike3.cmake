@@ -91,6 +91,17 @@ function(_pinmame_spike3_add_libraries reference_target)
       target_compile_options(spike3boot PRIVATE /GR /EHsc /W3 /bigobj /Zc:__cplusplus)
       target_compile_definitions(spike3boot PRIVATE _SILENCE_CXX20_U8PATH_DEPRECATION_WARNING)
    endif()
+
+   # audio HLE regression test: gain/mute applied to already-queued samples (target spike3_test_audio)
+   add_executable(spike3_test_audio EXCLUDE_FROM_ALL ${_PINMAME_SPIKE3_LIST_DIR}/../src/spike3/test_audio.cpp
+      ${_PINMAME_SPIKE3_LIST_DIR}/../src/spike2/spike2_crypto.cpp $<TARGET_OBJECTS:spike3>)
+   target_include_directories(spike3_test_audio BEFORE PRIVATE ${_PINMAME_SPIKE3_LIST_DIR}/../src/spike3)
+   target_link_libraries(spike3_test_audio PRIVATE dynarmic Threads::Threads)
+   set_target_properties(spike3_test_audio PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
+   if(MSVC)
+      target_compile_options(spike3_test_audio PRIVATE /GR /EHsc /W3 /bigobj /Zc:__cplusplus)
+      target_compile_definitions(spike3_test_audio PRIVATE _SILENCE_CXX20_U8PATH_DEPRECATION_WARNING)
+   endif()
 endfunction()
 
 # Attach the Spike 3 subsystem to a pinmame target. No-op unless PINMAME_SPIKE3 is ON.

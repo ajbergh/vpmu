@@ -12,7 +12,8 @@
 // 0x07 (master), 0x08 (left), 0x09 (right): 0x30 is unity, 0xff mute, half-decibel attenuation above 0x30
 // (and gain below); 0x05 bit 6 shuts the outputs down, 0x06 bits 0 and 1 soft-mute left and right, and the
 // master's and channels' gains multiply (Kiki's platform notes, "Speaker volume", from the TAS5711's
-// registers). The samples the host takes are the card's, scaled by that gain.
+// registers). The raw card samples are kept in the FIFO; gain and mute are applied when the host mixes or
+// takes them, so amplifier writes also affect audio that is already queued.
 
 #pragma once
 
@@ -38,7 +39,7 @@ public:
 
 	// The amplifier's registers (the TAS5711's 0x05, 0x06, 0x07, 0x08, 0x09): the card's gain from them
 	void amplifier(const bool has[9], const uint8_t reg[9]);
-	double gain() const;
+	double gain() const; // larger of the two current channel gains, for the log
 	// the amplifier's registers as last written, for the log (0x05 0x06 0x07 0x08 0x09, or "-" where not written)
 	std::string amplifier_text() const;
 
