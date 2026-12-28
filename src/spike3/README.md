@@ -125,6 +125,13 @@ Pass absolute paths for the script and DLL. Use one process per set.
 python "$repo/src/spike3/test_host.py" "$build/Release/vpmu64.dll" acdr_087h
 ```
 
+To run the audio HLE regression test and all five `test_host.py` sets together automatically, build
+the `spike3_test_audio` and `vpmu_plugin` targets and use the default suite runner:
+
+```powershell
+python "$repo/src/spike3/test_suite.py" --dll "$build/Release/vpmu64.dll" --roms "$roms"
+```
+
 This drives the public API for 48 seconds of audio callbacks. It requires nonblack frames,
 non-silent samples, lamps, a trough pulse after Start, Game On and a nonempty save.
 The wall timings include startup and callback overhead. This does not measure speaker latency
