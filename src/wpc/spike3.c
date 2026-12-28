@@ -168,6 +168,12 @@ static void spike3_swChanged(int m, int closed)
 	if (m < 0 || m >= CORE_MAXSWCOL * 8) return;
 	logical = spike3_m2sw(m / 8, m % 8);
 	if (logical == 11 || logical == 12) closed = !closed;
+	// Temporary trough diagnostics (switches 15-20).
+	if (logical >= 15 && logical <= 20) {
+		char text[96];
+		snprintf(text, sizeof(text), "trough host edge sw=%d closed=%d", logical, closed ? 1 : 0);
+		spike3_log(text);
+	}
 	s3_input_edge(logical, closed);
 }
 
