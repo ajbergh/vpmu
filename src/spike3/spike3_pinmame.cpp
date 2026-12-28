@@ -492,6 +492,12 @@ void s3_io(int (*read_switch)(int), const uint8_t *snapshot, unsigned snapshot_l
 	s.board.outputs().sample(now, sol, nsol, lamp, nlamp);
 }
 
+unsigned s3_take_dirty_lamps(uint16_t *ids, uint8_t *values, unsigned capacity)
+{
+	if (!active || active->stopped) return 0;
+	return active->board.outputs().take_dirty_lamps(ids, values, capacity);
+}
+
 const uint8_t *s3_lcd(unsigned *sequence)
 {
 	*sequence = active ? active->sequence : 0;

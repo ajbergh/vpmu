@@ -4201,6 +4201,8 @@ static void core_integrate_pwm_outputs(const int startIndex, const int count)
    for (int i = 0; i < count; i++)
    {
       const unsigned int index = startIndex + i;
+      if (core_is_pwm_output_driver_value(index))
+         continue; // the driver owns this output's value; there are no flips to integrate
       core_tPhysicOutput* const output = &coreGlobals.physicOutputState[index];
       const unsigned int pos = output->flipBufferPos;
       const double onTime = output->onTime;

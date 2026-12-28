@@ -52,6 +52,8 @@ public:
 	// separately from the slings. Publish those on custom outputs 65/66.
 	bool pokemon_servos = false;
 	void sample(uint64_t now_ns, uint8_t *sol, size_t nsol, uint8_t *lamps, size_t nlamps) const;
+	// Drain the lamps whose sampled level changed on the last sample() call (manual lamp number, level)
+	unsigned take_dirty_lamps(uint16_t *ids, uint8_t *values, unsigned capacity);
 
 private:
 	struct coil
@@ -80,6 +82,7 @@ private:
 		int node = -1, bit = 0;
 		std::string name;
 		int level = 0, time = 0, updates = 0, initial = 0;
+		mutable int published = 0;
 		int at(uint64_t now) const
 		{
 			// Same 16 ms LED fade units as the Spike 2 pin nodes.
@@ -93,6 +96,7 @@ private:
 	std::map<int, coil> m_coils; // by board and driver, since manual IDs can overlap
 	std::map<int, lamp> m_lamps; // by manual id
 	std::map<uint32_t, uint64_t> m_counts; // output commands seen, by (cmd << 8 | slot)
+	mutable std::vector<std::pair<uint16_t, uint8_t>> m_dirty_lamps;
 	std::set<uint32_t> m_held_drivers; // (slot << 8) | driver index, from the title profile
 	size_t m_bad_led = 0; // lamp commands the grammar refused
 	std::set<std::string> m_noted; // what was noted once

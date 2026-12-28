@@ -16,8 +16,10 @@
 static UINT8 *nvBlock;
 static unsigned nvSize;
 static UINT8 sol[CORE_MODOUT_SOL_MAX + 1], lamp[CORE_MODOUT_LAMP_MAX + 1];
+static UINT16 dirtyLampId[CORE_MODOUT_LAMP_MAX];
+static UINT8 dirtyLampValue[CORE_MODOUT_LAMP_MAX];
 static UINT32 lastFrame, lastFrame2;
-static int running;
+static int running, lampStateReset;
 static UINT8 spike3_swSnapshot[CORE_MAXSWCOL];
 
 #ifdef LIBPINMAME
@@ -157,12 +159,14 @@ static void spike3_swChanged(int m, int closed)
 	s3_input_edge(logical, closed);
 }
 
-static void sync_outputs(int lights)
+static void sync_outputs(void)
 {
 	int i;
 	UINT32 bits = 0;
 	spike3_snapshot_switches();
-	s3_io(board_switch, spike3_swSnapshot, sizeof(spike3_swSnapshot), sol, sizeof(sol), lights ? lamp : NULL, sizeof(lamp));
+	// Sample lamps on every 1 kHz I/O tick too, so fades and writes publish promptly. Only the
+	// lamps whose level actually changed are written into PinMAME's outputs below.
+	s3_io(board_switch, spike3_swSnapshot, sizeof(spike3_swSnapshot), sol, sizeof(sol), lamp, sizeof(lamp));
 	for (i = 1; i <= CORE_MODOUT_SOL_MAX; i++) {
 		coreGlobals.physicOutputState[CORE_MODOUT_SOL0 + i - 1].value = sol[i] / 255.0f;
 		if (i <= 32 && sol[i]) bits |= CORE_SOLBIT(i);
@@ -172,15 +176,24 @@ static void sync_outputs(int lights)
 	if (sol[48]) coreGlobals.solenoids2 |= CORE_LLFLIPSOLBITS;
 	if (sol[46]) coreGlobals.solenoids2 |= CORE_LRFLIPSOLBITS;
 	if (sol[33]) coreGlobals.solenoids2 |= 0x10;
-	if (!lights) return;
-	memset((void *)coreGlobals.lampMatrix, 0, sizeof(coreGlobals.lampMatrix));
-	for (i = 0; i < CORE_MODOUT_LAMP_MAX; i++) {
-		coreGlobals.physicOutputState[CORE_MODOUT_LAMP0 + i].value = lamp[i + 1] / 255.0f;
-		if (lamp[i + 1]) coreGlobals.lampMatrix[i / 8] |= 1 << (i % 8);
+	if (lampStateReset) {
+		memset((void *)coreGlobals.lampMatrix, 0, sizeof(coreGlobals.lampMatrix));
+		for (i = 0; i < CORE_MODOUT_LAMP_MAX; i++) coreGlobals.physicOutputState[CORE_MODOUT_LAMP0 + i].value = 0.f;
+		lampStateReset = 0;
+	}
+	const unsigned dirty = s3_take_dirty_lamps(dirtyLampId, dirtyLampValue, CORE_MODOUT_LAMP_MAX);
+	for (i = 0; i < (int)dirty; i++) {
+		const unsigned id = dirtyLampId[i];
+		if (!id || id > CORE_MODOUT_LAMP_MAX) continue;
+		const unsigned index = id - 1;
+		const UINT8 value = dirtyLampValue[i];
+		coreGlobals.physicOutputState[CORE_MODOUT_LAMP0 + index].value = value / 255.0f;
+		if (value) coreGlobals.lampMatrix[index / 8] |= (UINT8)(1u << (index % 8));
+		else coreGlobals.lampMatrix[index / 8] &= (UINT8)~(1u << (index % 8));
 	}
 }
-static INTERRUPT_GEN(spike3_io) { if (running) sync_outputs(0); }
-static INTERRUPT_GEN(spike3_vblank) { core_updateSw(0); if (running) sync_outputs(1); }
+static INTERRUPT_GEN(spike3_io) { if (running) sync_outputs(); }
+static INTERRUPT_GEN(spike3_vblank) { core_updateSw(0); if (running) sync_outputs(); }
 static int spike3_getSol(int no) { return no >= CORE_FIRSTCUSTSOL && no <= CORE_MODOUT_SOL_MAX ? sol[no] : 0; }
 
 static void spike3_copy_video(struct mame_bitmap *bitmap, const core_tLCDLayout *layout, const UINT8 *pixels, int width, int height)
@@ -270,6 +283,8 @@ static MACHINE_INIT(spike3)
 	lastFrame = 0;
 	lastFrame2 = 0;
 	memset(sol, 0, sizeof(sol));
+	memset(lamp, 0, sizeof(lamp));
+	lampStateReset = 1;
 	find_root(name, root, sizeof(root));
 	core_setSw(1024, 1);
 	coreGlobals.nSolenoids = CORE_MODOUT_SOL_MAX;

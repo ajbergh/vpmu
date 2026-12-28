@@ -5,6 +5,8 @@
 
 #include "spike3_outputs.h"
 
+#include <algorithm>
+#include <cstddef>
 #include <cstdio>
 
 namespace {
@@ -155,6 +157,7 @@ void spike3_outputs::start(std::function<void (const std::string &)> log)
 	m_coils.clear();
 	m_lamps.clear();
 	m_counts.clear();
+	m_dirty_lamps.clear();
 	m_bad_led = 0;
 	m_noted.clear();
 }
@@ -414,6 +417,7 @@ std::string spike3_outputs::summary() const
 
 void spike3_outputs::sample(uint64_t now_ns, uint8_t *sol, size_t nsol, uint8_t *lamps, size_t nlamps) const
 {
+	m_dirty_lamps.clear();
 	for (auto &item : m_coils) {
 		const coil &c = item.second;
 		if (!c.manual_id) continue;
@@ -434,6 +438,23 @@ void spike3_outputs::sample(uint64_t now_ns, uint8_t *sol, size_t nsol, uint8_t 
 	}
 	if (lamps) for (auto &item : m_lamps) {
 		const lamp &l = item.second;
-		if (l.manual_id && l.manual_id < nlamps) lamps[l.manual_id] = uint8_t(l.at(now_ns));
+		if (!l.manual_id || l.manual_id >= nlamps) continue;
+		const uint8_t value = uint8_t(l.at(now_ns));
+		lamps[l.manual_id] = value;
+		if (value != l.published) {
+			l.published = value;
+			m_dirty_lamps.emplace_back(l.manual_id, value);
+		}
 	}
+}
+
+unsigned spike3_outputs::take_dirty_lamps(uint16_t *ids, uint8_t *values, unsigned capacity)
+{
+	const size_t count = std::min<size_t>(capacity, m_dirty_lamps.size());
+	for (size_t i = 0; i < count; i++) {
+		ids[i] = m_dirty_lamps[i].first;
+		values[i] = m_dirty_lamps[i].second;
+	}
+	if (count) m_dirty_lamps.erase(m_dirty_lamps.begin(), m_dirty_lamps.begin() + std::ptrdiff_t(count));
+	return unsigned(count);
 }

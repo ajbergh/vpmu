@@ -27,6 +27,8 @@ void s3_stop(void);
 unsigned s3_save(uint8_t *dst, unsigned capacity);
 void s3_io(int (*read_switch)(int), const uint8_t *snapshot, unsigned snapshot_len,
 	uint8_t *sol, unsigned nsol, uint8_t *lamp, unsigned nlamp);
+// Lamps whose sampled level changed in the last s3_io() tick (manual lamp number, 0..255)
+unsigned s3_take_dirty_lamps(uint16_t *ids, uint8_t *values, unsigned capacity);
 // A switch edge captured by the driver hook (any host thread); consumed by s3_io
 void s3_input_edge(int sw_no, int closed);
 void s3_audio(int16_t **channels, int frames);
