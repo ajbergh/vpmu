@@ -11,6 +11,12 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
 
 #if HAS_SPIKE3
 static UINT8 *nvBlock;
@@ -20,6 +26,8 @@ static UINT16 dirtyLampId[CORE_MODOUT_LAMP_MAX];
 static UINT8 dirtyLampValue[CORE_MODOUT_LAMP_MAX];
 static UINT32 lastFrame, lastFrame2;
 static int running, lampStateReset;
+static int jitOpen; /* the block list is in use and its file left empty (spike3_save_blocks()) */
+static void spike3_save_blocks(int empty);
 static UINT8 spike3_swSnapshot[CORE_MAXSWCOL];
 
 #ifdef LIBPINMAME
@@ -38,6 +46,10 @@ int spike3cpu_execute(int cycles)
 {
 	spike3cpu_ICount = cycles;
 	if (running) s3_run(cycles);
+	if (jitOpen && s3_blocks_settled()) {
+		jitOpen = 0;
+		spike3_save_blocks(0);
+	}
 	spike3cpu_ICount = 0;
 	return cycles;
 }
@@ -301,6 +313,25 @@ static MACHINE_INIT(spike3)
 	memset(lamp, 0, sizeof(lamp));
 	lampStateReset = 1;
 	find_root(name, root, sizeof(root));
+	{
+		/* the blocks translated in earlier runs, beside the NVRAM as <set>.jit, to translate ahead */
+		char jitname[64];
+		mame_file *file;
+		jitOpen = 0;
+		s3_set_blocks(NULL, 0);
+		snprintf(jitname, sizeof(jitname), "%s.jit", Machine->gamedrv->name);
+		file = mame_fopen(jitname, 0, FILETYPE_NVRAM, 0);
+		if (file) {
+			const UINT64 size = mame_fsize(file);
+			UINT8 *block = size && size < (128u << 20) ? (UINT8 *)malloc((size_t)size) : NULL;
+			if (block) {
+				s3_set_blocks(block, (unsigned)mame_fread(file, block, (size_t)size));
+				jitOpen = 1;
+			}
+			free(block);
+			mame_fclose(file);
+		}
+	}
 	core_setSw(1024, 1);
 	coreGlobals.nSolenoids = CORE_MODOUT_SOL_MAX;
 	coreGlobals.nLamps = CORE_MODOUT_LAMP_MAX;
@@ -317,8 +348,18 @@ static MACHINE_INIT(spike3)
 		screen_stride = (unsigned)Machine->scrbitmap->rowbytes;
 	}
 	running = s3_start(name, root, nvBlock, nvSize, spike3_log, screen, screen_stride);
-	if (!running) spike3_log("Unable to start extracted Spike 3 image");
-	else core_swEdgeHook = spike3_swChanged;
+	if (!running) {
+		jitOpen = 0;
+		s3_set_blocks(NULL, 0);
+		spike3_log("Unable to start extracted Spike 3 image");
+	} else {
+		/* a list the machine took is kept aside while it is translated ahead (see spike3_save_blocks()) */
+		if (jitOpen) {
+			jitOpen = s3_blocks(NULL, 0) != 0;
+			if (jitOpen) spike3_save_blocks(1);
+		}
+		core_swEdgeHook = spike3_swChanged;
+	}
 }
 
 static MACHINE_STOP(spike3)
@@ -334,10 +375,53 @@ static MACHINE_STOP(spike3)
 			nvBlock = data;
 			nvSize = size;
 		} else free(data);
+		spike3_save_blocks(0);
 		core_swEdgeHook = NULL;
 		s3_stop();
+		jitOpen = 0;
 		running = 0;
 	}
+}
+
+/* The list of blocks translated in earlier runs (s3_blocks()), beside the NVRAM as <set>.jit. While a list
+   read at the start is translated ahead the file is left empty (empty = 1), so that a list which stops the
+   machine there is not used again: it is written back once those passes are over, and at the stop. Nothing is
+   written when there is no list (translating ahead is off) */
+static int spike3_replace_file(const char *from, const char *to)
+{
+#ifdef _WIN32
+	return MoveFileExA(from, to, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) ? 0 : -1;
+#else
+	return rename(from, to);
+#endif
+}
+
+static void spike3_save_blocks(int empty)
+{
+	char name[80], tmpname[88], full[1024], tmpfull[1024];
+	mame_file *file;
+	const unsigned size = empty ? 0 : s3_blocks(NULL, 0);
+	UINT8 *block = size ? (UINT8 *)malloc(size) : NULL;
+	if (size && (!block || s3_blocks(block, size) != size)) {
+		free(block);
+		return;
+	}
+	snprintf(name, sizeof(name), "%s.jit", Machine->gamedrv->name);
+	snprintf(tmpname, sizeof(tmpname), "%s.jit.tmp", Machine->gamedrv->name);
+	if (osd_get_full_path(FILETYPE_NVRAM, 0, name, full, sizeof(full)) ||
+		osd_get_full_path(FILETYPE_NVRAM, 0, tmpname, tmpfull, sizeof(tmpfull))) {
+		free(block);
+		return;
+	}
+	file = mame_fopen(tmpname, 0, FILETYPE_NVRAM, 1);
+	if (file) {
+		const UINT32 wrote = size ? mame_fwrite(file, block, size) : 0;
+		mame_fclose(file);
+		if (wrote == size) {
+			if (spike3_replace_file(tmpfull, full) != 0) remove(tmpfull);
+		} else remove(tmpfull);
+	}
+	free(block);
 }
 
 static NVRAM_HANDLER(spike3)

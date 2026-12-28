@@ -35,6 +35,13 @@ unsigned s3_take_dirty_lamps(uint16_t *ids, uint8_t *values, unsigned capacity);
 // A switch edge captured by the driver hook (any host thread); consumed by s3_io
 void s3_input_edge(int sw_no, int closed);
 void s3_audio(int16_t **channels, int frames);
+// Translating ahead (spike3_cpu.h): the list of translated blocks kept from earlier runs, given before
+// s3_start() (NULL or 0 for none), and the list to keep for the next run, the size returned or copied
+// into dst when it fits. It holds addresses, lengths and checksums, no code. 0 when there is none.
+void s3_set_blocks(const unsigned char *data, unsigned size);
+unsigned s3_blocks(unsigned char *dst, unsigned capacity);
+// 1 once the passes that translate most of a given list are over
+int s3_blocks_settled(void);
 const uint8_t *s3_lcd(unsigned *sequence);
 // 1 when the primary LCD was started with an external surface (s3_lcd returns it; no copy into PinMAME's bitmap)
 int s3_lcd_direct(void);

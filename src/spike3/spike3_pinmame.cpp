@@ -97,6 +97,7 @@ struct session {
 	}
 };
 std::unique_ptr<session> active;
+std::vector<uint8_t> pending_blocks; // the translated-block list for the next s3_start
 std::string table_images;
 
 uint64_t host_wall_us()
@@ -345,6 +346,9 @@ try {
 	if (!eeproms.empty()) s.board.set_eeprom_nvram(eeproms.data(), eeproms.size());
 	std::string error;
 	if (!s.os.start(cfg, error)) { log_line(error.c_str()); return 0; }
+	s.cpu.set_blocks(pending_blocks.data(), pending_blocks.size());
+	pending_blocks.clear();
+	pending_blocks.shrink_to_fit();
 	// Kiki's Spike 3 runtime applies the profile's verified patch table by default (spike3_patches.h):
 	// factory config query call sites return valid, and the video decoder's get_format branch is a NOP.
 	{
@@ -397,6 +401,25 @@ int s3_power_down(int max_ms)
 }
 
 void s3_stop() { active.reset(); }
+
+void s3_set_blocks(const unsigned char *data, unsigned size)
+{
+	pending_blocks.clear();
+	if (data && size) pending_blocks.assign(data, data + size);
+}
+
+unsigned s3_blocks(unsigned char *dst, unsigned capacity)
+{
+	if (!active) return 0;
+	const std::vector<uint8_t> block = active->cpu.blocks();
+	if (dst && block.size() <= capacity) std::memcpy(dst, block.data(), block.size());
+	return unsigned(block.size());
+}
+
+int s3_blocks_settled(void)
+{
+	return active && active->cpu.warm_settled() ? 1 : 0;
+}
 
 unsigned s3_save(uint8_t *dst, unsigned capacity)
 {

@@ -8,8 +8,14 @@
 #include "dynarmic/interface/A64/config.h"
 #include "dynarmic/interface/exclusive_monitor.h"
 
+#include <algorithm>
+#include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
 
 namespace {
 std::string hex(uint64_t v) { char b[24]; std::snprintf(b, sizeof(b), "0x%09llx", (unsigned long long)v); return b; }
@@ -115,7 +121,47 @@ struct spike3_cpu::jit_holder
 {
 	Dynarmic::ExclusiveMonitor monitor{ 1 };
 	std::unique_ptr<Dynarmic::A64::Jit> jit;
+
+	// Translating ahead (see spike3_cpu.h): the blocks known from earlier runs and this one, the ones still to
+	// translate, and where the passes over those stand
+	struct warm_entry { uint64_t desc; uint32_t len; uint32_t sum; };
+	bool warm_on = false;
+	std::vector<warm_entry> warm_all;             // every block known: the list given at the start, then this run's new ones
+	size_t warm_given = 0;                        // how many of them came with the list
+	std::unordered_map<uint64_t, size_t> warm_index; // descriptor -> entry in warm_all
+	std::vector<warm_entry> warm_pending;         // from the list, not translated yet
+	size_t warm_pos = 0, warm_kept = 0;
+	int warm_pass = 0;
+	uint64_t warm_next_ms = 0, warm_done = 0;
+	bool warm_inside = false;
+	uint64_t resident = 0, deferred = 0, capacity_stops = 0;
 };
+
+// The A64 backend's translate-ahead hooks are x64 only (src/spike2/dynarmic/0005-x64-a64-translate-ahead.patch)
+#if defined(_M_X64) || defined(__x86_64__)
+#define SPIKE3_JITWARM 1
+#endif
+
+namespace {
+// A block's checksum: its descriptor (where it starts and the FPCR state it was translated for) and its guest
+// code, so an entry changed in any way (a damaged file) matches nothing and is never translated
+uint32_t warm_sum(uint64_t desc, const uint8_t *p, size_t n)
+{
+	uint32_t h = 2166136261u;
+	for (int i = 0; i < 8; i++, desc >>= 8) h = (h ^ uint8_t(desc)) * 16777619u;
+	while (n--) h = (h ^ *p++) * 16777619u;
+	return h;
+}
+// The list as it is kept between runs: this header, then count entries (jit_holder::warm_entry, 16 bytes each).
+// format is dynarmic's number for its descriptors' layout: a list from a build with another layout is not used
+struct warm_header { char magic[8]; uint32_t version; uint32_t count; uint64_t format; };
+constexpr char WARM_MAGIC[8] = { 'S', '3', 'B', 'L', 'O', 'C', 'K', 'S' };
+constexpr uint32_t WARM_VERSION = 1;
+constexpr size_t WARM_MAX = 4000000;      // blocks kept at most (64 MB)
+constexpr uint32_t WARM_MAX_LEN = 4096;   // a block's guest code, in bytes, at most
+constexpr int WARM_PASSES = 40;           // passes over the list before what still matches nothing is left alone
+constexpr uint64_t WARM_PC_MASK = (uint64_t(1) << 56) - 1; // the A64 location descriptor's PC field
+}
 
 spike3_cpu::spike3_cpu(spike3_memory &mem)
 	: m_mem(mem)
@@ -137,7 +183,153 @@ spike3_cpu::spike3_cpu(spike3_memory &mem)
 	conf.silently_mirror_page_table = false;
 	conf.enable_cycle_counting = true;
 	m_jit->jit = std::make_unique<Dynarmic::A64::Jit>(conf);
+#ifdef SPIKE3_JITWARM
+	{
+		// On by default on Windows, where it has been tried: VPMU_JITWARM=0 in the environment turns it off there, and
+		// VPMU_JITWARM=1 on elsewhere (when it is off nothing is recorded either)
+		const char *env = std::getenv("VPMU_JITWARM");
+		jit_holder &h = *m_jit;
+#ifdef _WIN32
+		h.warm_on = !(env && env[0] == '0');
+#else
+		h.warm_on = env && env[0] == '1';
+#endif
+		if (h.warm_on) h.jit->SetCompileHook([this](uint64_t desc, uint64_t pc, uint64_t end_pc) {
+			jit_holder &h = *m_jit;
+			if (h.warm_inside || end_pc <= pc) return;
+			const uint64_t len = end_pc - pc;
+			uint8_t code[WARM_MAX_LEN];
+			if (len > sizeof(code) || !m_mem.read(pc, code, size_t(len))) return;
+			const jit_holder::warm_entry e{ desc, uint32_t(len), warm_sum(desc, code, size_t(len)) };
+			const auto known = h.warm_index.find(desc);
+			if (known != h.warm_index.end()) {
+				// The guest code at this descriptor changed since the saved list was made: replace the stale
+				// checksum and let any pending pass use the fresh bytes instead of dropping the block later.
+				h.warm_all[known->second] = e;
+				for (auto &p : h.warm_pending) if (p.desc == desc) p = e;
+				return;
+			}
+			if (h.warm_all.size() >= WARM_MAX) return;
+			h.warm_index.emplace(desc, h.warm_all.size());
+			h.warm_all.push_back(e);
+		});
+	}
+#endif
 	spike3_memory::install_host_fault_handler(); // POSIX: ahead of dynarmic's, which the JIT has installed now
+}
+
+size_t spike3_cpu::set_blocks(const uint8_t *data, size_t size)
+{
+#ifdef SPIKE3_JITWARM
+	jit_holder &h = *m_jit;
+	warm_header head;
+	if (!h.warm_on || !data || size < sizeof(head)) return 0;
+	std::memcpy(&head, data, sizeof(head));
+	if (std::memcmp(head.magic, WARM_MAGIC, sizeof(head.magic)) || head.version != WARM_VERSION ||
+	    head.format != Dynarmic::A64::Jit::DescriptorFormat()) {
+		if (m_note) m_note("cpu: the list of blocks from earlier runs is not for this build; a new one is made");
+		return 0;
+	}
+	const size_t count = std::min<size_t>({ head.count, (size - sizeof(head)) / sizeof(jit_holder::warm_entry), WARM_MAX });
+	for (size_t i = 0; i < count; i++) {
+		jit_holder::warm_entry e;
+		std::memcpy(&e, data + sizeof(head) + i * sizeof(e), sizeof(e));
+		if (e.len && e.len <= WARM_MAX_LEN && (e.desc & 3) == 0 && !h.warm_index.count(e.desc)) {
+			h.warm_index.emplace(e.desc, h.warm_all.size());
+			h.warm_all.push_back(e);
+		}
+	}
+	h.warm_given = h.warm_all.size();
+	h.warm_pending = h.warm_all;
+	if (h.warm_pending.empty()) h.warm_pass = 1; // an accepted empty list is already settled
+	if (m_note) m_note("cpu: " + std::to_string(h.warm_given) + " blocks known from earlier runs will be translated ahead");
+	return h.warm_given;
+#else
+	(void)data; (void)size;
+	return 0;
+#endif
+}
+
+bool spike3_cpu::warm_settled() const
+{
+#ifdef SPIKE3_JITWARM
+	const jit_holder &h = *m_jit;
+	// three passes over the list (what still matches nothing then is dropped), or the first one translated all of it
+	return h.warm_pass >= 3 || (h.warm_pass >= 1 && h.warm_pending.empty());
+#else
+	return true;
+#endif
+}
+
+std::vector<uint8_t> spike3_cpu::blocks() const
+{
+	std::vector<uint8_t> out;
+#ifdef SPIKE3_JITWARM
+	const jit_holder &h = *m_jit;
+	// A block of the list that matched no code in three whole passes or more is dropped: the program is not what it was
+	// (another build of the machine, say). One that is only loaded later in a game comes back the next time it runs
+	std::unordered_set<uint64_t> stale;
+	if (h.warm_pass >= 3) for (size_t i = 0; i < h.warm_pending.size(); i++)
+		if (i < h.warm_kept || i >= h.warm_pos) stale.insert(h.warm_pending[i].desc); // between the two: this pass's, already looked at
+	if (h.warm_all.size() == stale.size()) return out;
+	warm_header head;
+	std::memcpy(head.magic, WARM_MAGIC, sizeof(head.magic));
+	head.version = WARM_VERSION;
+	head.count = uint32_t(h.warm_all.size() - stale.size());
+	head.format = Dynarmic::A64::Jit::DescriptorFormat();
+	out.resize(sizeof(head) + size_t(head.count) * sizeof(jit_holder::warm_entry));
+	std::memcpy(out.data(), &head, sizeof(head));
+	size_t at = sizeof(head);
+	for (const auto &e : h.warm_all) {
+		if (stale.count(e.desc)) continue;
+		std::memcpy(out.data() + at, &e, sizeof(e));
+		at += sizeof(e);
+	}
+#endif
+	return out;
+}
+
+int spike3_cpu::warm(int budget_us, uint64_t guest_ms)
+{
+#ifdef SPIKE3_JITWARM
+	jit_holder &h = *m_jit;
+	if (budget_us <= 0 || h.warm_pass >= WARM_PASSES || h.warm_pos >= h.warm_pending.size() || guest_ms < h.warm_next_ms) return 0;
+	const auto start = std::chrono::steady_clock::now();
+	const auto deadline = start + std::chrono::microseconds(budget_us);
+	int made = 0;
+	uint8_t code[WARM_MAX_LEN];
+	h.warm_inside = true;
+	while (h.warm_pos < h.warm_pending.size()) {
+		if (std::chrono::steady_clock::now() >= deadline) break;
+		// Reserve the same headroom as Dynarmic Precompile. Keep the cursor
+		// intact until a cache clear permits warmup again.
+		if (h.jit->TranslationSpace() < 16 * 1024 * 1024) {
+			++h.capacity_stops;
+			h.warm_next_ms = guest_ms + 1000;
+			break;
+		}
+		const jit_holder::warm_entry e = h.warm_pending[h.warm_pos++];
+		const uint64_t pc = e.desc & WARM_PC_MASK;
+		// only code that is there now and is what ran last time; the rest waits for a later pass
+		if (!m_mem.read(pc, code, e.len) || warm_sum(e.desc, code, e.len) != e.sum) { ++h.deferred; h.warm_pending[h.warm_kept++] = e; continue; }
+		if (h.jit->Precompile(e.desc)) made++;
+		else ++h.resident;
+	}
+	h.warm_inside = false;
+	h.warm_done += uint64_t(made);
+	if (h.warm_pos >= h.warm_pending.size()) {
+		// end of a pass: what did not match stays for the next one, a few seconds on (a library not loaded yet)
+		h.warm_pending.resize(h.warm_kept);
+		h.warm_pos = h.warm_kept = 0;
+		h.warm_pass++;
+		h.warm_next_ms = guest_ms + 3000;
+		if (h.warm_pass == 1 && m_note) m_note("cpu: " + std::to_string(h.warm_done) + " blocks translated ahead; " + std::to_string(h.warm_pending.size()) + " of the list match no code yet");
+	}
+	return made;
+#else
+	(void)budget_us; (void)guest_ms;
+	return 0;
+#endif
 }
 
 spike3_cpu::~spike3_cpu() = default;

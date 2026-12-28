@@ -92,6 +92,17 @@ function(_pinmame_spike3_add_libraries reference_target)
       target_compile_definitions(spike3boot PRIVATE _SILENCE_CXX20_U8PATH_DEPRECATION_WARNING)
    endif()
 
+   # JIT translate-ahead regression test: block list capture, warm precompile and checksum/format checks (target spike3_test_jit)
+   add_executable(spike3_test_jit EXCLUDE_FROM_ALL ${_PINMAME_SPIKE3_LIST_DIR}/../src/spike3/test_jit.cpp
+      ${_PINMAME_SPIKE3_LIST_DIR}/../src/spike2/spike2_crypto.cpp $<TARGET_OBJECTS:spike3>)
+   target_include_directories(spike3_test_jit BEFORE PRIVATE ${_PINMAME_SPIKE3_LIST_DIR}/../src/spike3)
+   target_link_libraries(spike3_test_jit PRIVATE dynarmic Threads::Threads)
+   set_target_properties(spike3_test_jit PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
+   if(MSVC)
+      target_compile_options(spike3_test_jit PRIVATE /GR /EHsc /W3 /bigobj /Zc:__cplusplus)
+      target_compile_definitions(spike3_test_jit PRIVATE _SILENCE_CXX20_U8PATH_DEPRECATION_WARNING)
+   endif()
+
    # LCD readback regression test: scaled BGRA pixels with a padded PinMAME row stride (target spike3_test_lcd)
    add_executable(spike3_test_lcd EXCLUDE_FROM_ALL ${_PINMAME_SPIKE3_LIST_DIR}/../src/spike3/test_lcd.cpp
       ${_PINMAME_SPIKE3_LIST_DIR}/../src/spike2/spike2_crypto.cpp $<TARGET_OBJECTS:spike3>)

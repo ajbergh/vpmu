@@ -521,6 +521,7 @@ bool spike3_linux::start(const config &cfg, std::string &error)
 
 spike3_linux::status spike3_linux::run(int64_t cycles)
 {
+	const auto start = std::chrono::steady_clock::now();
 	constexpr int QUANTUM = 500000;
 	int64_t budget = cycles;
 	while (budget > 0 && m_status == status::running) {
@@ -544,6 +545,13 @@ spike3_linux::status spike3_linux::run(int64_t cycles)
 		t->cycles += uint64_t(used);
 		budget -= used;
 		if (t->st != thread::state::done) m_cpu.save_context(t->ctx);
+	}
+	// Use at most 30% of the simulated slice for speculative translations,
+	// and only if the game consumed less than half of that slice on the host.
+	if (m_status == status::running) {
+		const auto used = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start).count();
+		const int64_t us = int64_t(double(cycles) * 1e6 / double(m_cfg.clock_hz));
+		if (used * 2 < us) m_cpu.warm(int(us * 3 / 10), m_cycles / uint64_t(m_cfg.clock_hz / 1000));
 	}
 	return m_status;
 }
