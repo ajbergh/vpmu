@@ -1,16 +1,19 @@
 # Persistent JIT block cache: design sketch
 
-The current `.jit` file is a **translate-ahead list**, not a code cache. It stores, per translated block:
+The current `.jit` file is a **translate-ahead list with optional restored IR**. Its base section stores,
+per translated block:
 
 - its dynarmic location descriptor (guest PC plus the translation mode bits, e.g. FPCR/CPSR),
 - the guest code length and a checksum of the descriptor and guest bytes.
 
-On the next run Spike 3 calls `set_blocks()`, and `warm()` re-translates those blocks with
-`dynarmic::Precompile()` when the guest code is still present and its checksum matches. This removes
-first-use stalls for blocks already seen in an earlier run, but every warm block is still decoded,
-optimized to IR and emitted to x64 code. The first run also still emits every block on demand.
+An appended section (magic `S3IRBLOB`) stores each block's optimized dynarmic IR, checksummed per
+record. On the next run Spike 3 calls `set_blocks()`, validates the guest code checksum in `warm()`,
+and uses `PrecompileIR()` to deserialize and emit the saved IR without decoding/optimizing the guest
+again. Blocks without a valid IR record fall back to `Precompile()`. Older list-only `.jit` files
+still work. The first run still emits every block on demand and serializes its IR.
 
-A persistent **compiled-code cache** would additionally keep the emitted host x64 code between runs.
+Deserializing and re-emitting IR still runs x64 emission, so a full **compiled-host-code cache**
+remains a later step.
 
 ## What is already in place
 

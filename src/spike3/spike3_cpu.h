@@ -70,7 +70,8 @@ public:
 	// Translating ahead. A game runs code for the first time all through play - at Start, at each new mode - and
 	// translating it then stalls the machine. The blocks translated are remembered from run to run: where each
 	// starts, with the FPCR state the translation depends on, its length and a checksum of both and its code - no
-	// code. set_blocks() gives the list kept from earlier runs, before the machine starts, and returns how many
+	// code, plus optional optimized IR blobs so those blocks can be restored with PrecompileIR instead of
+	// re-translating from guest code. set_blocks() gives the list kept from earlier runs, before the machine starts, and returns how many
 	// blocks it took (none from a list for another build); warm() spends up to budget_us translating listed blocks
 	// whose code is in memory and still has that checksum (guest_ms, the machine's clock, spaces the passes over
 	// the list) and returns how many it translated; warm_settled() says the passes that can translate most of the

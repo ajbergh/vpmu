@@ -127,6 +127,7 @@ struct spike3_cpu::jit_holder
 	struct warm_entry { uint64_t desc; uint32_t len; uint32_t sum; };
 	bool warm_on = false;
 	std::vector<warm_entry> warm_all;             // every block known: the list given at the start, then this run's new ones
+	std::vector<std::vector<uint8_t>> warm_ir;    // parallel to warm_all: saved optimized IR for restoration
 	std::vector<uint8_t> warm_compiled;           // parallel to warm_all: compiled this run already
 	size_t warm_given = 0;                        // how many of them came with the list
 	std::unordered_map<uint64_t, size_t> warm_index; // descriptor -> entry in warm_all
@@ -140,6 +141,8 @@ struct spike3_cpu::jit_holder
 	std::string stats_path, dump_path;
 	std::vector<uint64_t> warm_made_desc;
 	uint64_t set_blocks_us = 0, warm_calls = 0, warm_wall_us = 0, warm_validate_us = 0, warm_precompile_us = 0, warm_precompile_calls = 0;
+	uint64_t warm_restored = 0, warm_ir_fallback = 0, warm_ir_loaded_blocks = 0, warm_ir_loaded_bytes = 0, warm_ir_stored = 0;
+	uint64_t warm_restore_us = 0;
 	uint64_t observed_demand_blocks = 0, observed_demand_ns = 0, observed_warm_blocks = 0, observed_warm_ns = 0;
 };
 
@@ -167,6 +170,19 @@ constexpr size_t WARM_MAX = 4000000;      // blocks kept at most (64 MB)
 constexpr uint32_t WARM_MAX_LEN = 4096;   // a block's guest code, in bytes, at most
 constexpr int WARM_PASSES = 40;           // passes over the list before what still matches nothing is left alone
 constexpr uint64_t WARM_PC_MASK = (uint64_t(1) << 56) - 1; // the A64 location descriptor's PC field
+
+// Optional section appended to the .jit list: saved optimized IR per block, for PrecompileIR restoration.
+// Older/smaller list-only files still load and fall back to descriptor Precompile.
+struct ir_section_header { char magic[8]; uint32_t version; uint32_t count; uint64_t format; };
+struct ir_section_entry { uint64_t desc; uint32_t len; uint32_t sum; };
+constexpr char IR_SECTION_MAGIC[8] = { 'S', '3', 'I', 'R', 'B', 'L', 'O', 'B' };
+constexpr uint32_t IR_SECTION_VERSION = 1;
+uint32_t bytes_sum(const uint8_t *p, size_t n)
+{
+	uint32_t h = 2166136261u;
+	while (n--) h = (h ^ *p++) * 16777619u;
+	return h;
+}
 }
 
 spike3_cpu::spike3_cpu(spike3_memory &mem)
@@ -226,7 +242,16 @@ spike3_cpu::spike3_cpu(spike3_memory &mem)
 			if (h.warm_all.size() >= WARM_MAX) return;
 			h.warm_index.emplace(desc, h.warm_all.size());
 			h.warm_all.push_back(e);
+			h.warm_ir.emplace_back();
 			h.warm_compiled.push_back(1);
+		});
+		h.jit->SetIRStoreHook([this](uint64_t desc, const uint8_t *data, size_t size) {
+			jit_holder &h = *m_jit;
+			if (!h.warm_on || !data || !size) return;
+			const auto it = h.warm_index.find(desc);
+			if (it == h.warm_index.end() || it->second >= h.warm_ir.size()) return;
+			h.warm_ir[it->second].assign(data, data + size);
+			++h.warm_ir_stored;
 		});
 	}
 #endif
@@ -253,7 +278,31 @@ size_t spike3_cpu::set_blocks(const uint8_t *data, size_t size)
 		if (e.len && e.len <= WARM_MAX_LEN && (e.desc & 3) == 0 && !h.warm_index.count(e.desc)) {
 			h.warm_index.emplace(e.desc, h.warm_all.size());
 			h.warm_all.push_back(e);
+			h.warm_ir.emplace_back();
 			h.warm_compiled.push_back(0);
+		}
+	}
+	const size_t list_end = sizeof(head) + count * sizeof(jit_holder::warm_entry);
+	if (size >= list_end + sizeof(ir_section_header)) {
+		ir_section_header ih;
+		std::memcpy(&ih, data + list_end, sizeof(ih));
+		if (!std::memcmp(ih.magic, IR_SECTION_MAGIC, sizeof(ih.magic)) && ih.version == IR_SECTION_VERSION &&
+		    ih.format == Dynarmic::A64::Jit::IRFormat()) {
+			const size_t icount = std::min<size_t>({ ih.count, (size - list_end - sizeof(ih)) / sizeof(ir_section_entry), WARM_MAX });
+			size_t blob_at = list_end + sizeof(ih) + icount * sizeof(ir_section_entry);
+			for (size_t i = 0; i < icount; i++) {
+				ir_section_entry ie;
+				std::memcpy(&ie, data + list_end + sizeof(ih) + i * sizeof(ie), sizeof(ie));
+				if (ie.len > size - blob_at) break;
+				const uint8_t *blob = data + blob_at;
+				blob_at += ie.len;
+				if (bytes_sum(blob, ie.len) != ie.sum) continue;
+				const auto it = h.warm_index.find(ie.desc);
+				if (it == h.warm_index.end() || it->second >= h.warm_ir.size()) continue;
+				h.warm_ir[it->second].assign(blob, blob + ie.len);
+				++h.warm_ir_loaded_blocks;
+				h.warm_ir_loaded_bytes += ie.len;
+			}
 		}
 	}
 	h.warm_given = h.warm_all.size();
@@ -298,10 +347,37 @@ std::vector<uint8_t> spike3_cpu::blocks() const
 	out.resize(sizeof(head) + size_t(head.count) * sizeof(jit_holder::warm_entry));
 	std::memcpy(out.data(), &head, sizeof(head));
 	size_t at = sizeof(head);
-	for (const auto &e : h.warm_all) {
+	size_t ir_count = 0, ir_bytes = 0;
+	for (size_t i = 0; i < h.warm_all.size(); i++) {
+		const auto &e = h.warm_all[i];
 		if (stale.count(e.desc)) continue;
 		std::memcpy(out.data() + at, &e, sizeof(e));
 		at += sizeof(e);
+		if (i < h.warm_ir.size() && !h.warm_ir[i].empty()) {
+			++ir_count;
+			ir_bytes += h.warm_ir[i].size();
+		}
+	}
+	if (ir_count) {
+		const size_t ir_at = out.size();
+		out.resize(ir_at + sizeof(ir_section_header) + ir_count * sizeof(ir_section_entry) + ir_bytes);
+		ir_section_header ih;
+		std::memcpy(ih.magic, IR_SECTION_MAGIC, sizeof(ih.magic));
+		ih.version = IR_SECTION_VERSION;
+		ih.count = uint32_t(ir_count);
+		ih.format = Dynarmic::A64::Jit::IRFormat();
+		std::memcpy(out.data() + ir_at, &ih, sizeof(ih));
+		size_t entry_at = ir_at + sizeof(ih), blob_at = entry_at + ir_count * sizeof(ir_section_entry);
+		for (size_t i = 0; i < h.warm_all.size(); i++) {
+			const auto &e = h.warm_all[i];
+			if (stale.count(e.desc) || i >= h.warm_ir.size() || h.warm_ir[i].empty()) continue;
+			const auto &blob = h.warm_ir[i];
+			ir_section_entry ie{ e.desc, uint32_t(blob.size()), bytes_sum(blob.data(), blob.size()) };
+			std::memcpy(out.data() + entry_at, &ie, sizeof(ie));
+			entry_at += sizeof(ie);
+			std::memcpy(out.data() + blob_at, blob.data(), blob.size());
+			blob_at += blob.size();
+		}
 	}
 #endif
 	return out;
@@ -343,7 +419,18 @@ int spike3_cpu::warm(int budget_us, uint64_t guest_ms)
 		if (timing) h.warm_validate_us += uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - validate_begin).count());
 		if (!valid) { ++h.deferred; h.warm_pending[h.warm_kept++] = e; continue; }
 		const auto compile_begin = timing ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
-		const bool compiled = h.jit->Precompile(e.desc);
+		bool compiled = false;
+		if (entry_index < h.warm_ir.size() && !h.warm_ir[entry_index].empty()) {
+			const auto &blob = h.warm_ir[entry_index];
+			compiled = h.jit->PrecompileIR(e.desc, blob.data(), blob.size());
+			if (compiled) {
+				++h.warm_restored;
+				if (timing) h.warm_restore_us += uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - compile_begin).count());
+			} else {
+				++h.warm_ir_fallback;
+			}
+		}
+		if (!compiled) compiled = h.jit->Precompile(e.desc);
 		if (timing) {
 			h.warm_precompile_us += uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - compile_begin).count());
 			++h.warm_precompile_calls;
@@ -382,7 +469,8 @@ spike3_cpu::~spike3_cpu()
 			"warm_wall_us=%llu\nwarm_validate_us=%llu\nwarm_precompile_us=%llu\nwarm_precompile_calls=%llu\n"
 			"made=%llu\nresident=%llu\ndeferred=%llu\ncapacity_stops=%llu\nset_blocks_us=%llu\n"
 			"demand_blocks=%llu\ndemand_ns=%llu\nwarm_blocks=%llu\nwarm_ns=%llu\n"
-			"cache_clears=%llu\ncache_ranges=%llu\ntranslation_space=%zu\n",
+			"cache_clears=%llu\ncache_ranges=%llu\ntranslation_space=%zu\n"
+			"warm_restored=%llu\nwarm_ir_fallback=%llu\nwarm_ir_loaded_blocks=%llu\nwarm_ir_loaded_bytes=%llu\nwarm_ir_stored=%llu\nwarm_restore_us=%llu\n",
 			h.warm_on ? 1 : 0, h.warm_given, h.warm_all.size(), h.warm_pass,
 			(unsigned long long)h.warm_calls, (unsigned long long)h.warm_wall_us,
 			(unsigned long long)h.warm_validate_us, (unsigned long long)h.warm_precompile_us,
@@ -392,7 +480,10 @@ spike3_cpu::~spike3_cpu()
 			(unsigned long long)h.observed_demand_blocks, (unsigned long long)h.observed_demand_ns,
 			(unsigned long long)h.observed_warm_blocks, (unsigned long long)h.observed_warm_ns,
 			(unsigned long long)h.jit->WholeCacheClears(), (unsigned long long)h.jit->RangeInvalidations(),
-			h.jit->TranslationSpace());
+			h.jit->TranslationSpace(), (unsigned long long)h.warm_restored,
+			(unsigned long long)h.warm_ir_fallback, (unsigned long long)h.warm_ir_loaded_blocks,
+			(unsigned long long)h.warm_ir_loaded_bytes, (unsigned long long)h.warm_ir_stored,
+			(unsigned long long)h.warm_restore_us);
 		std::fclose(out);
 	}
 	if (!h.dump_path.empty()) {

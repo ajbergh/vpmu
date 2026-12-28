@@ -1,8 +1,8 @@
 diff --git a/src/dynarmic/backend/x64/a64_interface.cpp b/src/dynarmic/backend/x64/a64_interface.cpp
-index 086b471f..963c4af5 100644
+index 086b471f..2a1d1cc7 100644
 --- a/src/dynarmic/backend/x64/a64_interface.cpp
 +++ b/src/dynarmic/backend/x64/a64_interface.cpp
-@@ -3,6 +3,7 @@
+@@ -3,9 +3,13 @@
   * SPDX-License-Identifier: 0BSD
   */
  
@@ -10,12 +10,483 @@ index 086b471f..963c4af5 100644
  #include <cstring>
  #include <memory>
  #include <mutex>
-@@ -255,16 +256,43 @@ private:
++#include <type_traits>
++#include <unordered_map>
++#include <vector>
+ 
+ #include <mcl/assert.hpp>
+ #include <mcl/bit_cast.hpp>
+@@ -19,15 +23,463 @@
+ #include "dynarmic/common/atomic.h"
+ #include "dynarmic/common/interval_set.h"
+ #include "dynarmic/common/x64_disassemble.h"
++#include "dynarmic/frontend/A32/a32_types.h"
++#include "dynarmic/frontend/A64/a64_types.h"
+ #include "dynarmic/frontend/A64/translate/a64_translate.h"
+ #include "dynarmic/interface/A64/a64.h"
+ #include "dynarmic/ir/basic_block.h"
++#include "dynarmic/ir/cond.h"
++#include "dynarmic/ir/microinstruction.h"
++#include "dynarmic/ir/opcodes.h"
+ #include "dynarmic/ir/opt/passes.h"
++#include "dynarmic/ir/type.h"
+ 
+ namespace Dynarmic::A64 {
+ 
+ using namespace Backend::X64;
+ 
++namespace {
++
++constexpr std::uint32_t IR_CACHE_MAGIC = 0x52335333u; // "S3IR"
++constexpr std::uint32_t IR_CACHE_VERSION = 1;
++
++struct IRWriter {
++    std::vector<std::uint8_t> bytes;
++
++    template <typename T>
++    void pod(const T& v) {
++        const auto* p = reinterpret_cast<const std::uint8_t*>(&v);
++        bytes.insert(bytes.end(), p, p + sizeof(T));
++    }
++    void u8(std::uint8_t v) { bytes.push_back(v); }
++    void u16(std::uint16_t v) { pod(v); }
++    void u32(std::uint32_t v) { pod(v); }
++    void u64(std::uint64_t v) { pod(v); }
++    void raw(const void* p, std::size_t n) {
++        const auto* b = static_cast<const std::uint8_t*>(p);
++        bytes.insert(bytes.end(), b, b + n);
++    }
++};
++
++struct IRReader {
++    const std::uint8_t* data;
++    std::size_t size;
++    std::size_t pos = 0;
++    bool ok = true;
++
++    bool raw(void* dst, std::size_t n) {
++        if (!ok || n > size - pos) {
++            ok = false;
++            return false;
++        }
++        std::memcpy(dst, data + pos, n);
++        pos += n;
++        return true;
++    }
++    template <typename T>
++    bool pod(T& v) { return raw(&v, sizeof(T)); }
++    bool u8(std::uint8_t& v) { return raw(&v, 1); }
++    bool u16(std::uint16_t& v) { return pod(v); }
++    bool u32(std::uint32_t& v) { return pod(v); }
++    bool u64(std::uint64_t& v) { return pod(v); }
++};
++
++using InstIndex = std::unordered_map<const IR::Inst*, std::uint32_t>;
++
++bool write_value(IRWriter& w, const IR::Value& v, const InstIndex& index) {
++    if (v.IsEmpty()) {
++        w.u8(0);
++        return true;
++    }
++    if (v.IsIdentity()) {
++        return write_value(w, v.GetInst()->GetArg(0), index);
++    }
++    if (!v.IsImmediate()) {
++        const auto it = index.find(v.GetInst());
++        if (it == index.end())
++            return false;
++        w.u8(1);
++        w.u32(it->second);
++        return true;
++    }
++    switch (v.GetType()) {
++    case IR::Type::U1:
++        w.u8(2);
++        w.u8(v.GetU1() ? 1 : 0);
++        return true;
++    case IR::Type::U8:
++        w.u8(3);
++        w.u8(v.GetU8());
++        return true;
++    case IR::Type::U16:
++        w.u8(4);
++        w.u16(v.GetU16());
++        return true;
++    case IR::Type::U32:
++        w.u8(5);
++        w.u32(v.GetU32());
++        return true;
++    case IR::Type::U64:
++        w.u8(6);
++        w.u64(v.GetU64());
++        return true;
++    case IR::Type::CoprocInfo: {
++        w.u8(7);
++        const auto info = v.GetCoprocInfo();
++        w.raw(info.data(), info.size());
++        return true;
++    }
++    case IR::Type::Cond:
++        w.u8(8);
++        w.u8(static_cast<std::uint8_t>(v.GetCond()));
++        return true;
++    case IR::Type::AccType:
++        w.u8(9);
++        w.u8(static_cast<std::uint8_t>(v.GetAccType()));
++        return true;
++    case IR::Type::A32Reg:
++        w.u8(10);
++        w.u32(static_cast<std::uint32_t>(v.GetA32RegRef()));
++        return true;
++    case IR::Type::A32ExtReg:
++        w.u8(11);
++        w.u32(static_cast<std::uint32_t>(v.GetA32ExtRegRef()));
++        return true;
++    case IR::Type::A64Reg:
++        w.u8(12);
++        w.u32(static_cast<std::uint32_t>(v.GetA64RegRef()));
++        return true;
++    case IR::Type::A64Vec:
++        w.u8(13);
++        w.u32(static_cast<std::uint32_t>(v.GetA64VecRef()));
++        return true;
++    case IR::Type::NZCVFlags:
++        w.u8(14);
++        return true;
++    default:
++        return false;
++    }
++}
++
++bool read_value(IRReader& r, const std::vector<IR::Inst*>& insts, IR::Value& out) {
++    std::uint8_t tag = 0;
++    if (!r.u8(tag))
++        return false;
++    switch (tag) {
++    case 0:
++        out = IR::Value();
++        return true;
++    case 1: {
++        std::uint32_t index = 0;
++        if (!r.u32(index) || index >= insts.size())
++            return false;
++        out = IR::Value(insts[index]);
++        return true;
++    }
++    case 2: {
++        std::uint8_t v = 0;
++        if (!r.u8(v) || v > 1)
++            return false;
++        out = IR::Value(v != 0);
++        return true;
++    }
++    case 3: {
++        std::uint8_t v = 0;
++        if (!r.u8(v))
++            return false;
++        out = IR::Value(static_cast<u8>(v));
++        return true;
++    }
++    case 4: {
++        std::uint16_t v = 0;
++        if (!r.u16(v))
++            return false;
++        out = IR::Value(static_cast<u16>(v));
++        return true;
++    }
++    case 5: {
++        std::uint32_t v = 0;
++        if (!r.u32(v))
++            return false;
++        out = IR::Value(static_cast<u32>(v));
++        return true;
++    }
++    case 6: {
++        std::uint64_t v = 0;
++        if (!r.u64(v))
++            return false;
++        out = IR::Value(static_cast<u64>(v));
++        return true;
++    }
++    case 7: {
++        IR::Value::CoprocessorInfo info{};
++        if (!r.raw(info.data(), info.size()))
++            return false;
++        out = IR::Value(info);
++        return true;
++    }
++    case 8: {
++        std::uint8_t v = 0;
++        if (!r.u8(v) || v > 15)
++            return false;
++        out = IR::Value(static_cast<IR::Cond>(v));
++        return true;
++    }
++    case 9: {
++        std::uint8_t v = 0;
++        if (!r.u8(v) || v > 15)
++            return false;
++        out = IR::Value(static_cast<IR::AccType>(v));
++        return true;
++    }
++    case 10: {
++        std::uint32_t v = 0;
++        if (!r.u32(v) || v > 255)
++            return false;
++        out = IR::Value(static_cast<A32::Reg>(v));
++        return true;
++    }
++    case 11: {
++        std::uint32_t v = 0;
++        if (!r.u32(v) || v > 255)
++            return false;
++        out = IR::Value(static_cast<A32::ExtReg>(v));
++        return true;
++    }
++    case 12: {
++        std::uint32_t v = 0;
++        if (!r.u32(v) || v > 31)
++            return false;
++        out = IR::Value(static_cast<A64::Reg>(v));
++        return true;
++    }
++    case 13: {
++        std::uint32_t v = 0;
++        if (!r.u32(v) || v > 31)
++            return false;
++        out = IR::Value(static_cast<A64::Vec>(v));
++        return true;
++    }
++    case 14:
++        out = IR::Value::EmptyNZCVImmediateMarker();
++        return true;
++    default:
++        return false;
++    }
++}
++
++bool write_terminal(IRWriter& w, const IR::Terminal& terminal, int depth) {
++    if (depth > 64)
++        return false;
++    return Common::VisitVariant<bool>(terminal, [&](const auto& term) -> bool {
++        using T = std::decay_t<decltype(term)>;
++        if constexpr (std::is_same_v<T, IR::Term::Invalid>) {
++            w.u8(0);
++            return true;
++        } else if constexpr (std::is_same_v<T, IR::Term::Interpret>) {
++            w.u8(1);
++            w.u64(term.next.Value());
++            w.u64(term.num_instructions);
++            return true;
++        } else if constexpr (std::is_same_v<T, IR::Term::ReturnToDispatch>) {
++            w.u8(2);
++            return true;
++        } else if constexpr (std::is_same_v<T, IR::Term::LinkBlock>) {
++            w.u8(3);
++            w.u64(term.next.Value());
++            return true;
++        } else if constexpr (std::is_same_v<T, IR::Term::LinkBlockFast>) {
++            w.u8(4);
++            w.u64(term.next.Value());
++            return true;
++        } else if constexpr (std::is_same_v<T, IR::Term::PopRSBHint>) {
++            w.u8(5);
++            return true;
++        } else if constexpr (std::is_same_v<T, IR::Term::FastDispatchHint>) {
++            w.u8(6);
++            return true;
++        } else if constexpr (std::is_same_v<T, IR::Term::If>) {
++            w.u8(7);
++            w.u8(static_cast<std::uint8_t>(term.if_));
++            return write_terminal(w, term.then_, depth + 1) && write_terminal(w, term.else_, depth + 1);
++        } else if constexpr (std::is_same_v<T, IR::Term::CheckBit>) {
++            w.u8(8);
++            return write_terminal(w, term.then_, depth + 1) && write_terminal(w, term.else_, depth + 1);
++        } else if constexpr (std::is_same_v<T, IR::Term::CheckHalt>) {
++            w.u8(9);
++            return write_terminal(w, term.else_, depth + 1);
++        }
++        return false;
++    });
++}
++
++bool read_terminal(IRReader& r, int depth, IR::Terminal& out) {
++    if (depth > 64)
++        return false;
++    std::uint8_t tag = 0;
++    if (!r.u8(tag))
++        return false;
++    switch (tag) {
++    case 0:
++        out = IR::Term::Invalid{};
++        return true;
++    case 1: {
++        std::uint64_t next = 0, count = 0;
++        if (!r.u64(next) || !r.u64(count) || count > 0x1000000)
++            return false;
++        IR::Term::Interpret t{IR::LocationDescriptor{next}};
++        t.num_instructions = static_cast<std::size_t>(count);
++        out = t;
++        return true;
++    }
++    case 2:
++        out = IR::Term::ReturnToDispatch{};
++        return true;
++    case 3: {
++        std::uint64_t next = 0;
++        if (!r.u64(next))
++            return false;
++        out = IR::Term::LinkBlock{IR::LocationDescriptor{next}};
++        return true;
++    }
++    case 4: {
++        std::uint64_t next = 0;
++        if (!r.u64(next))
++            return false;
++        out = IR::Term::LinkBlockFast{IR::LocationDescriptor{next}};
++        return true;
++    }
++    case 5:
++        out = IR::Term::PopRSBHint{};
++        return true;
++    case 6:
++        out = IR::Term::FastDispatchHint{};
++        return true;
++    case 7: {
++        std::uint8_t cond = 0;
++        IR::Terminal then_, else_;
++        if (!r.u8(cond) || cond > 15 || !read_terminal(r, depth + 1, then_) || !read_terminal(r, depth + 1, else_))
++            return false;
++        out = IR::Term::If{static_cast<IR::Cond>(cond), std::move(then_), std::move(else_)};
++        return true;
++    }
++    case 8: {
++        IR::Terminal then_, else_;
++        if (!read_terminal(r, depth + 1, then_) || !read_terminal(r, depth + 1, else_))
++            return false;
++        out = IR::Term::CheckBit{std::move(then_), std::move(else_)};
++        return true;
++    }
++    case 9: {
++        IR::Terminal else_;
++        if (!read_terminal(r, depth + 1, else_))
++            return false;
++        out = IR::Term::CheckHalt{std::move(else_)};
++        return true;
++    }
++    default:
++        return false;
++    }
++}
++
++bool serialize_block(const IR::Block& block, std::vector<std::uint8_t>& bytes) {
++    IRWriter w;
++    w.u32(IR_CACHE_MAGIC);
++    w.u32(IR_CACHE_VERSION);
++    w.u64(block.Location().Value());
++    w.u64(block.EndLocation().Value());
++    w.u8(static_cast<std::uint8_t>(block.GetCondition()));
++    const bool has_cond_fail = block.HasConditionFailedLocation();
++    w.u8(has_cond_fail ? 1 : 0);
++    if (has_cond_fail)
++        w.u64(block.ConditionFailedLocation().Value());
++    w.u64(block.ConditionFailedCycleCount());
++    w.u64(block.CycleCount());
++
++    InstIndex index;
++    std::uint32_t count = 0;
++    for (const auto& inst : block)
++        index.emplace(&inst, count++);
++    w.u32(count);
++    for (const auto& inst : block) {
++        const auto op = inst.GetOpcode();
++        if (static_cast<std::size_t>(op) >= IR::OpcodeCount)
++            return false;
++        w.u32(static_cast<std::uint32_t>(op));
++        w.u32(inst.GetName());
++        w.u8(static_cast<std::uint8_t>(inst.NumArgs()));
++        for (std::size_t i = 0; i < inst.NumArgs(); i++) {
++            if (!write_value(w, inst.GetArg(i), index))
++                return false;
++        }
++    }
++    if (!write_terminal(w, block.GetTerminal(), 0))
++        return false;
++    bytes = std::move(w.bytes);
++    return true;
++}
++
++bool deserialize_block(const std::uint8_t* data, std::size_t size, IR::Block& out) {
++    IRReader r{data, size};
++    std::uint32_t magic = 0, version = 0;
++    std::uint64_t location = 0, end_location = 0, cond_failed_location = 0;
++    std::uint64_t cond_failed_cycles = 0, cycle_count = 0;
++    std::uint8_t cond = 0, has_cond_fail = 0;
++    if (!r.u32(magic) || magic != IR_CACHE_MAGIC || !r.u32(version) || version != IR_CACHE_VERSION ||
++        !r.u64(location) || !r.u64(end_location) || !r.u8(cond) || cond > 15 ||
++        !r.u8(has_cond_fail) || has_cond_fail > 1)
++        return false;
++    if (has_cond_fail && !r.u64(cond_failed_location))
++        return false;
++    if (!r.u64(cond_failed_cycles) || !r.u64(cycle_count))
++        return false;
++    IR::Block block{IR::LocationDescriptor{location}};
++    block.SetEndLocation(IR::LocationDescriptor{end_location});
++    block.SetCondition(static_cast<IR::Cond>(cond));
++    if (has_cond_fail)
++        block.SetConditionFailedLocation(IR::LocationDescriptor{cond_failed_location});
++    block.ConditionFailedCycleCount() = static_cast<std::size_t>(cond_failed_cycles);
++    block.CycleCount() = static_cast<std::size_t>(cycle_count);
++
++    std::uint32_t count = 0;
++    if (!r.u32(count) || count > 1000000)
++        return false;
++    std::vector<IR::Inst*> insts;
++    insts.reserve(count);
++    for (std::uint32_t i = 0; i < count; i++) {
++        std::uint32_t opcode = 0, name = 0;
++        std::uint8_t argc = 0;
++        if (!r.u32(opcode) || opcode >= IR::OpcodeCount || !r.u32(name) || !r.u8(argc))
++            return false;
++        const auto op = static_cast<IR::Opcode>(opcode);
++        if (argc != IR::GetNumArgsOf(op) || argc > IR::max_arg_count)
++            return false;
++        std::array<IR::Value, IR::max_arg_count> args;
++        for (std::uint8_t j = 0; j < argc; j++) {
++            if (!read_value(r, insts, args[j]))
++                return false;
++        }
++        switch (argc) {
++        case 0: block.AppendNewInst(op, {}); break;
++        case 1: block.AppendNewInst(op, {args[0]}); break;
++        case 2: block.AppendNewInst(op, {args[0], args[1]}); break;
++        case 3: block.AppendNewInst(op, {args[0], args[1], args[2]}); break;
++        case 4: block.AppendNewInst(op, {args[0], args[1], args[2], args[3]}); break;
++        }
++        IR::Inst* inst = &block.back();
++        inst->SetName(name);
++        insts.push_back(inst);
++    }
++    IR::Terminal terminal;
++    if (!read_terminal(r, 0, terminal) || !r.ok || r.pos != r.size)
++        return false;
++    block.SetTerminal(std::move(terminal));
++    out = std::move(block);
++    return true;
++}
++
++} // anonymous namespace
++
+ static RunCodeCallbacks GenRunCodeCallbacks(A64::UserCallbacks* cb, CodePtr (*LookupBlock)(void* lookup_block_arg), void* arg, const A64::UserConfig& conf) {
+     return RunCodeCallbacks{
+         std::make_unique<ArgCallback>(LookupBlock, reinterpret_cast<u64>(arg)),
+@@ -255,16 +707,61 @@ private:
          return GetBlock(A64::LocationDescriptor{GetCurrentLocation()}.SetSingleStepping(true));
      }
  
 +public:
 +    Jit::CompileHook compile_hook;
++    Jit::IRStoreHook ir_store_hook;
 +
 +    bool Precompile(std::uint64_t descriptor) {
 +        constexpr size_t PRECOMPILE_MINIMUM_CODESIZE = 16 * 1024 * 1024;
@@ -28,6 +499,23 @@ index 086b471f..963c4af5 100644
 +        if (emitter.GetBasicBlock(location) || block_of_code.SpaceRemaining() < PRECOMPILE_MINIMUM_CODESIZE)
 +            return false;
 +        GetBlock(location);
++        return true;
++    }
++
++    bool PrecompileIR(std::uint64_t descriptor, const std::uint8_t* data, std::size_t size) {
++        constexpr size_t PRECOMPILE_MINIMUM_CODESIZE = 16 * 1024 * 1024;
++        constexpr size_t MINIMUM_REMAINING_CODESIZE = 1 * 1024 * 1024;
++        const A64::LocationDescriptor location{IR::LocationDescriptor{descriptor}};
++        if (location.UniqueHash() != descriptor || location.SingleStepping() || (location.PC() & 3) != 0 || !data || !size)
++            return false;
++        PerformRequestedCacheInvalidation(HaltReason::CacheInvalidation);
++        if (emitter.GetBasicBlock(location) || block_of_code.SpaceRemaining() < PRECOMPILE_MINIMUM_CODESIZE)
++            return false;
++        IR::Block ir_block{IR::LocationDescriptor{descriptor}};
++        if (!deserialize_block(data, size, ir_block) || ir_block.Location().Value() != descriptor)
++            return false;
++        block_of_code.EnsureMemoryCommitted(MINIMUM_REMAINING_CODESIZE);
++        emitter.Emit(ir_block);
 +        return true;
 +    }
 +
@@ -54,16 +542,21 @@ index 086b471f..963c4af5 100644
          block_of_code.EnsureMemoryCommitted(MINIMUM_REMAINING_CODESIZE);
  
          // JIT Compile
-@@ -287,6 +315,8 @@ private:
+@@ -287,6 +784,13 @@ private:
          }
          Optimization::IdentityRemovalPass(ir_block);
          Optimization::VerificationPass(ir_block);
 +        if (compile_hook)
 +            compile_hook(current_location.Value(), A64::LocationDescriptor{ir_block.Location()}.PC(), A64::LocationDescriptor{ir_block.EndLocation()}.PC());
++        if (ir_store_hook) {
++            std::vector<std::uint8_t> bytes;
++            if (serialize_block(ir_block, bytes))
++                ir_store_hook(current_location.Value(), bytes.data(), bytes.size());
++        }
          return emitter.Emit(ir_block).entrypoint;
      }
  
-@@ -302,9 +332,11 @@ private:
+@@ -302,9 +806,11 @@ private:
  
              jit_state.ResetRSB();
              if (invalidate_entire_cache) {
@@ -75,7 +568,7 @@ index 086b471f..963c4af5 100644
                  emitter.InvalidateCacheRanges(invalid_cache_ranges);
              }
              invalid_cache_ranges.clear();
-@@ -312,6 +344,12 @@ private:
+@@ -312,6 +818,12 @@ private:
          }
      }
  
@@ -88,7 +581,7 @@ index 086b471f..963c4af5 100644
      bool is_executing = false;
  
      const UserConfig conf;
-@@ -330,6 +368,15 @@ Jit::Jit(UserConfig conf)
+@@ -330,6 +842,15 @@ Jit::Jit(UserConfig conf)
  
  Jit::~Jit() = default;
  
@@ -104,7 +597,7 @@ index 086b471f..963c4af5 100644
  HaltReason Jit::Run() {
      return impl->Run();
  }
-@@ -434,6 +481,31 @@ void Jit::ClearExclusiveState() {
+@@ -434,6 +955,52 @@ void Jit::ClearExclusiveState() {
      impl->ClearExclusiveState();
  }
  
@@ -112,9 +605,30 @@ index 086b471f..963c4af5 100644
 +    impl->compile_hook = std::move(hook);
 +}
 +
++void Jit::SetIRStoreHook(IRStoreHook hook) {
++    impl->ir_store_hook = std::move(hook);
++}
++
 +bool Jit::Precompile(std::uint64_t descriptor) {
 +    ASSERT(!impl->IsExecuting());
 +    return impl->Precompile(descriptor);
++}
++
++bool Jit::PrecompileIR(std::uint64_t descriptor, const std::uint8_t* data, std::size_t size) {
++    ASSERT(!impl->IsExecuting());
++    return impl->PrecompileIR(descriptor, data, size);
++}
++
++std::uint64_t Jit::IRFormat() {
++    std::uint64_t h = DescriptorFormat();
++    const auto mix = [&h](std::uint64_t v) {
++        for (int i = 0; i < 8; i++, v >>= 8)
++            h = (h ^ (v & 0xff)) * 1099511628211ull;
++    };
++    mix(IR_CACHE_MAGIC);
++    mix(IR_CACHE_VERSION);
++    mix(IR::OpcodeCount);
++    return h;
 +}
 +
 +std::uint64_t Jit::DescriptorFormat() {
@@ -137,7 +651,7 @@ index 086b471f..963c4af5 100644
      return impl->IsExecuting();
  }
 diff --git a/src/dynarmic/interface/A64/a64.h b/src/dynarmic/interface/A64/a64.h
-index a150da84..71b3d63c 100644
+index a150da84..aa710907 100644
 --- a/src/dynarmic/interface/A64/a64.h
 +++ b/src/dynarmic/interface/A64/a64.h
 @@ -8,6 +8,7 @@
@@ -163,7 +677,7 @@ index a150da84..71b3d63c 100644
      /**
       * Clears the code cache of all compiled code.
       * Can be called at any time. Halts execution if called within a callback.
-@@ -113,6 +122,19 @@ public:
+@@ -113,6 +122,29 @@ public:
      /// Clears exclusive state for this core.
      void ClearExclusiveState();
  
@@ -179,6 +693,16 @@ index a150da84..71b3d63c 100644
 +    void SetCompileHook(CompileHook hook);
 +    bool Precompile(std::uint64_t descriptor);
 +    static std::uint64_t DescriptorFormat();
++
++    /**
++     * Persistent IR cache support. The IR store hook receives the optimized IR of each block as it is
++     * compiled; PrecompileIR deserializes validated IR and re-emits it without decoding or optimizing the
++     * guest again. IRFormat identifies the serialized IR layout.
++     */
++    using IRStoreHook = std::function<void(std::uint64_t descriptor, const std::uint8_t* data, std::size_t size)>;
++    void SetIRStoreHook(IRStoreHook hook);
++    bool PrecompileIR(std::uint64_t descriptor, const std::uint8_t* data, std::size_t size);
++    static std::uint64_t IRFormat();
 +
      /**
       * Returns true if Jit::Run was called but hasn't returned yet.

@@ -45,7 +45,7 @@ int main()
 		if (cpu.run(1000) <= 0) { std::fprintf(stderr, "spike3_test_jit: guest slice ran nothing\n"); return 1; }
 		list = cpu.blocks();
 	}
-	if (list.size() < 24 + 16) { std::fprintf(stderr, "spike3_test_jit: no block was recorded (%zu bytes)\n", list.size()); return 1; }
+	if (list.size() < 24 + 16 + 24 + 16) { std::fprintf(stderr, "spike3_test_jit: no block with IR was recorded (%zu bytes)\n", list.size()); return 1; }
 	uint32_t count = 0;
 	std::memcpy(&count, list.data() + 12, 4);
 	if (!count) { std::fprintf(stderr, "spike3_test_jit: block list is empty\n"); return 1; }
