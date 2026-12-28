@@ -11,9 +11,13 @@
 #include "../spike2/spike2_crypto.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <filesystem>
+#include <fstream>
+#include <map>
 #include <memory>
 #include <mutex>
 #ifdef _WIN32
@@ -46,6 +50,18 @@ std::string angle()
 	return ".";
 }
 
+struct input_edge
+{
+	int sw = 0;
+	bool closed = false;
+	uint64_t wall_us = 0;
+};
+struct input_switch
+{
+	bool presented = false;
+	uint64_t hold_until_ns = 0;
+	std::deque<input_edge> pending;
+};
 struct session {
 	std::unique_ptr<spike3_set> set; // first: its zip mapping outlives the machine that reads it
 	spike3_memory mem;
@@ -58,10 +74,31 @@ struct session {
 	uint64_t inventory_due = 0;
 	void (*log)(const char *);
 	bool stopped = false;
+	std::mutex input_lock;
+	std::deque<input_edge> input_edges;   // host/emulation edges, any thread -> s3_io
+	std::map<int, input_switch> input_switches; // per PinMAME switch number: replay state
+	size_t input_inventory_size = 0;
+	// Opt-in host stress-test trace (SPIKE3_INPUT_TRACE=<file>, optional SPIKE3_INPUT_TRACE_SWITCHES=7,8,9,10)
+	std::ofstream input_trace;
+	std::mutex trace_lock;
+	bool input_trace_enabled = false;
+	std::vector<int> input_trace_switches;
+	uint64_t input_trace_tick = 0;
+	void trace(const std::string &line)
+	{
+		if (!input_trace_enabled) return;
+		std::lock_guard<std::mutex> lock(trace_lock);
+		input_trace << line << '\n';
+	}
 };
 std::unique_ptr<session> active;
 std::string table_images;
 
+uint64_t host_wall_us()
+{
+	using namespace std::chrono;
+	return uint64_t(duration_cast<microseconds>(steady_clock::now().time_since_epoch()).count());
+}
 // The set s3_present opened is handed to the following s3_start instead of parsing it again
 std::mutex probe_lock;
 std::string probe_base, probe_stamp;
@@ -159,6 +196,22 @@ try {
 	auto owned = std::make_unique<session>();
 	session &s = *owned;
 	s.log = log_line;
+	if (const char *path = std::getenv("SPIKE3_INPUT_TRACE"); path && *path) {
+		s.input_trace.open(path, std::ios::out | std::ios::trunc);
+		s.input_trace_enabled = s.input_trace.is_open();
+		if (const char *list = std::getenv("SPIKE3_INPUT_TRACE_SWITCHES"); list && *list) {
+			const char *p = list;
+			while (*p) {
+				while (*p == ',' || *p == ' ') p++;
+				if (!*p) break;
+				char *end = nullptr;
+				const long v = std::strtol(p, &end, 10);
+				if (end == p) break;
+				s.input_trace_switches.push_back(int(v));
+				p = end;
+			}
+		}
+	}
 	const std::string game = std::string("/games/") + p->folder + "/game";
 	std::error_code ec;
 	const bool folder = std::filesystem::is_directory(base, ec);
@@ -335,6 +388,17 @@ unsigned s3_save(uint8_t *dst, unsigned capacity)
 	return unsigned(s.saved.size());
 }
 
+void s3_input_edge(int sw_no, int closed)
+{
+	if (!active || active->stopped) return;
+	input_edge e{ sw_no, closed != 0, host_wall_us() };
+	std::lock_guard<std::mutex> lock(active->input_lock);
+	if (active->input_edges.size() >= 65536) active->input_edges.pop_front();
+	active->input_edges.push_back(e);
+	if (active->input_trace_enabled)
+		active->trace("E " + std::to_string(e.wall_us) + " " + std::to_string(e.sw) + " " + (e.closed ? "1" : "0"));
+}
+
 void s3_io(int (*read_switch)(int), uint8_t *sol, unsigned nsol, uint8_t *lamp, unsigned nlamp)
 {
 	std::memset(sol, 0, nsol);
@@ -342,8 +406,88 @@ void s3_io(int (*read_switch)(int), uint8_t *sol, unsigned nsol, uint8_t *lamp, 
 	if (!active || active->stopped) return;
 	auto &s = *active;
 	const uint64_t now = s.os.now_ns();
-	for (auto &sw : s.board.inventory().switches)
-		s.board.set_switch(uint8_t(sw.node), uint8_t(sw.bit), read_switch(sw.manual_id) != 0, now);
+	const spike3_inventory &inv = s.board.inventory();
+	std::deque<input_edge> incoming;
+	{
+		std::lock_guard<std::mutex> lock(s.input_lock);
+		incoming.swap(s.input_edges);
+	}
+	if (inv.switches.empty()) {
+		s.input_switches.clear();
+		s.input_inventory_size = 0;
+	} else {
+		if (s.input_inventory_size != inv.switches.size()) {
+			s.input_switches.clear();
+			for (const auto &sw : inv.switches) s.input_switches.emplace(int(sw.manual_id), input_switch{});
+			s.input_inventory_size = inv.switches.size();
+		}
+		auto log_apply = [&](int id, bool closed) {
+			if (s.input_trace_enabled)
+				s.trace("A " + std::to_string(host_wall_us()) + " " + std::to_string(id) + " " + (closed ? "1" : "0"));
+		};
+		for (const input_edge &e : incoming) {
+			auto it = s.input_switches.find(e.sw);
+			if (it == s.input_switches.end()) continue;
+			auto &pending = it->second.pending;
+			if (pending.size() >= 4096) pending.pop_front();
+			pending.push_back(e);
+		}
+		for (auto &entry : s.input_switches) {
+			input_switch &st = entry.second;
+			const bool live = read_switch && read_switch(entry.first) != 0;
+			if (st.hold_until_ns && now < st.hold_until_ns) continue;
+			st.hold_until_ns = 0;
+			while (!st.pending.empty() && st.pending.front().closed == st.presented) st.pending.pop_front();
+			bool applied = false;
+			if (!st.pending.empty()) {
+				input_edge e = std::move(st.pending.front());
+				st.pending.pop_front();
+				if (e.closed != st.presented) {
+					st.presented = e.closed;
+					applied = true;
+					log_apply(entry.first, st.presented);
+				}
+				if (!st.pending.empty()) {
+					uint64_t dur_us = st.pending.front().wall_us > e.wall_us ? st.pending.front().wall_us - e.wall_us : 0;
+					if (dur_us < 1000) dur_us = 1000;
+					if (dur_us > 250000) dur_us = 250000;
+					st.hold_until_ns = now + dur_us * 1000ull;
+				}
+			}
+			if (!applied && st.pending.empty() && live != st.presented) {
+				st.presented = live;
+				log_apply(entry.first, live);
+			}
+		}
+		for (const auto &sw : inv.switches) {
+			auto it = s.input_switches.find(int(sw.manual_id));
+			const bool closed = it != s.input_switches.end() ? it->second.presented : (read_switch && read_switch(sw.manual_id) != 0);
+			s.board.set_switch(uint8_t(sw.node), uint8_t(sw.bit), closed, now);
+		}
+	}
+	if (s.input_trace_enabled) {
+		const uint64_t wall = host_wall_us();
+		std::string line = "T " + std::to_string(++s.input_trace_tick) + " " + std::to_string(now) + " " +
+			std::to_string(wall) + " ";
+		static const char digits[] = "0123456789abcdef";
+		const uint8_t *snap = s3_input_snapshot();
+		if (snap) {
+			for (int i = 0; i < 16; i++) {
+				line += digits[snap[i] >> 4];
+				line += digits[snap[i] & 15];
+			}
+		} else line += std::string(32, '0');
+		for (int id : s.input_trace_switches) {
+			const bool live = read_switch && read_switch(id) != 0;
+			auto it = s.input_switches.find(id);
+			const bool presented = it != s.input_switches.end() ? it->second.presented : live;
+			line += ' ';
+			line += std::to_string(id);
+			line += live ? ":1:" : ":0:";
+			line += presented ? '1' : '0';
+		}
+		s.trace(line);
+	}
 	s.board.outputs().sample(now, sol, nsol, lamp, nlamp);
 }
 

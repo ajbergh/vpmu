@@ -626,6 +626,9 @@ extern void core_setSw(int swNo, int value);
 /* Called with the matrix entry each time core_setSw changes a switch, from the caller's thread: a
    driver that samples the matrix (SPIKE 1, Spike 2) learns of a closure that opened again before it looked */
 extern void (*core_swChangedHook)(int swMatrixNo);
+/* Same edge, with the new active (closed) level: a driver can queue the edge directly instead of
+   re-reading the matrix (SPIKE 3's input change queue) */
+extern void (*core_swEdgeHook)(int swMatrixNo, int closed);
 /* The game's memory for a host that reads it (libpinmame's memory maps, PinmameReadMainCPUMemory),
    set by a driver whose CPU 0 does not hold it (SPIKE 1: the game program runs in the subsystem's
    own memory). Called from any thread; returns the bytes copied from address on, 0 when the range

@@ -18,6 +18,7 @@ static unsigned nvSize;
 static UINT8 sol[CORE_MODOUT_SOL_MAX + 1], lamp[CORE_MODOUT_LAMP_MAX + 1];
 static UINT32 lastFrame, lastFrame2;
 static int running;
+static UINT8 spike3_swSnapshot[CORE_MAXSWCOL];
 
 #ifdef LIBPINMAME
 extern void libpinmame_log_info(const char *format, ...);
@@ -129,17 +130,41 @@ static SWITCH_UPDATE(spike3)
 	for (i = 0; i < 12; i++) core_setSw(keys[i], (inports[CORE_COREINPORT] ^ 0x100) & (1 << i));
 }
 
+// One atomic-byte snapshot of the switch matrix per I/O tick: s3_io reads one consistent image
+// while the host may still be writing the matrix from the table thread.
+static void spike3_snapshot_switches(void)
+{
+	int i;
+	for (i = 0; i < CORE_MAXSWCOL; i++) spike3_swSnapshot[i] = coreGlobals.swMatrix[i];
+}
+
 // PinMAME closes EOS at the end of travel. These optos are closed at rest.
+const uint8_t *s3_input_snapshot(void) { return spike3_swSnapshot; }
+
 static int board_switch(int n)
 {
-	int value = core_getSw(n);
-	return n == 11 || n == 12 ? !value : value;
+	const int m = spike3_sw2m(n) & 127;
+	const int value = (spike3_swSnapshot[m / 8] ^ coreGlobals.invSw[m / 8]) & (1 << (m % 8));
+	const int closed = value != 0;
+	return n == 11 || n == 12 ? !closed : closed;
+}
+
+// Every core_setSw edge from any thread (table/host or emulation): keep the timestamped edge
+// for s3_io to replay, so a switch that closes and opens between two ticks still reaches the machine.
+static void spike3_swChanged(int m, int closed)
+{
+	int logical;
+	if (m < 0 || m >= CORE_MAXSWCOL * 8) return;
+	logical = spike3_m2sw(m / 8, m % 8);
+	if (logical == 11 || logical == 12) closed = !closed;
+	s3_input_edge(logical, closed);
 }
 
 static void sync_outputs(int lights)
 {
 	int i;
 	UINT32 bits = 0;
+	spike3_snapshot_switches();
 	s3_io(board_switch, sol, sizeof(sol), lights ? lamp : NULL, sizeof(lamp));
 	for (i = 1; i <= CORE_MODOUT_SOL_MAX; i++) {
 		coreGlobals.physicOutputState[CORE_MODOUT_SOL0 + i - 1].value = sol[i] / 255.0f;
@@ -257,6 +282,7 @@ static MACHINE_INIT(spike3)
 	core_set_pwm_output_driver_value(CORE_MODOUT_SOL0, coreGlobals.nSolenoids);
 	running = s3_start(name, root, nvBlock, nvSize, spike3_log);
 	if (!running) spike3_log("Unable to start extracted Spike 3 image");
+	else core_swEdgeHook = spike3_swChanged;
 }
 
 static MACHINE_STOP(spike3)
@@ -272,6 +298,7 @@ static MACHINE_STOP(spike3)
 			nvBlock = data;
 			nvSize = size;
 		} else free(data);
+		core_swEdgeHook = NULL;
 		s3_stop();
 		running = 0;
 	}
