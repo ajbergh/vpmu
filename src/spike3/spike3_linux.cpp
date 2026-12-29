@@ -1490,7 +1490,8 @@ int64_t spike3_linux::syscall(uint32_t nr, const uint64_t a[6], bool &handled, s
 		note = "socket(" + std::to_string(a[0]) + ", " + std::to_string(a[1]) + ", " + std::to_string(a[2]) + ") refused: no network";
 		return -E_AFNOSUPPORT;
 	case 200: case 201: case 202: case 203: case 204: case 205: case 206: case 207: case 208:
-	case 209: case 210: case 211: case 212: case 242: return -E_NOTSOCK; // bind ... accept4: no socket to act on
+	case 209: case 210: case 211: case 212: case 242: case 243: case 269:
+		return -E_NOTSOCK; // bind ... accept4, recvmmsg, sendmmsg: no socket to act on
 	case 199: return -E_AFNOSUPPORT; // socketpair
 	case 116: return 0; // syslog
 	case 20: case 21: case 22: { // epoll: not yet

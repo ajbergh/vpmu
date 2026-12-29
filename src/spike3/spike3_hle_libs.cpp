@@ -224,11 +224,13 @@ void spike3_small_libs::start(std::function<void (const std::string &)> log)
 		{ "genlmsg_attrlen", [](call &c) { c.ret(0); } },
 	};
 
-	// ---- curl: Insider Connected; every transfer fails at once with CURLE_COULDNT_CONNECT
+	// ---- curl: Insider Connected is disabled (no network): easy_init fails as it does on a
+	// machine without libcurl, so the game never starts a request at all. Any call that still
+	// reaches perform fails immediately with CURLE_COULDNT_CONNECT.
 	s.curl = {
 		{ "curl_easy_init", [&s](call &c) {
-			s.note("curl: no network - every transfer fails with CURLE_COULDNT_CONNECT");
-			c.ret(c.hle().alloc(64, 16));
+			s.note("curl: no network - Insider Connected disabled (curl_easy_init failed)");
+			c.ret(0);
 		} },
 		{ "curl_easy_cleanup", [](call &c) { c.ret(0); } },
 		{ "curl_easy_setopt", [](call &c) { c.ret(CURLE_OK); } },

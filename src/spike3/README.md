@@ -325,8 +325,9 @@ the card's at (`/usr/lib`), plus empty ones where the card's copies would otherw
   (`genl_connect` → -ECONNREFUSED, `genl_ctrl_resolve` → -ENOENT); the netlink helpers answer without crashing.
   Not seen called in the first 14 s of AC/DC (the card's own libnl had opened an AF_NETLINK socket refused at
   boot in the earlier runs; the game carries on either way).
-- **libcurl.so.4** (9): `curl_easy_init`/`curl_global_init` succeed, `curl_easy_perform` →
-  `CURLE_COULDNT_CONNECT` (7): the game's Insider Connected calls fail at once and it carries on.
+- **libcurl.so.4** (9): `curl_easy_init` returns NULL (Insider Connected disabled: no network), so the
+  game never starts a request; `curl_global_init` succeeds and any `curl_easy_perform` call still returns
+  `CURLE_COULDNT_CONNECT` (7). The game carries on.
 - **popen/system** (decided: refused): `clone(0x4111)` returns ENOSYS ("fork refused") and `execve` ENOSYS; at
   9.8 s the game tries five forks (its `xdg-user-dir`/`mkdir`/`rm -r` probes) and carries on - no stand-in added.
 - **Measured**: AC/DC Remastered 0.87.0 still boots to attract with the small libraries in (1174 flips in 22 s,

@@ -11,7 +11,7 @@
 //                              g_main_loop_* calls: the loop waits for its quit in emulated time
 //   libgstreamer-1.0.so.0      gst_init_check and gst_deinit: success
 //   libnl-3.so.200, libnl-genl-3.so.200   netlink to the Wi-Fi: the socket fails cleanly (no network)
-//   libcurl.so.4               Insider Connected: every transfer fails at once with CURLE_COULDNT_CONNECT
+//   libcurl.so.4               Insider Connected: disabled (no network; easy_init returns NULL)
 //
 // The card's own gobject and gst-* libraries import from glib and gstreamer; since those are the host's,
 // empty stand-ins under their names keep the card's copies from loading at all. (The libav* libraries
