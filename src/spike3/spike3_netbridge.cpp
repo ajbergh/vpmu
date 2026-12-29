@@ -130,7 +130,40 @@ void spike3_machine::frame(const std::vector<uint8_t> &f, uint64_t now_ns)
 		reply(0x25, id, { next });
 		return;
 	}
-	case 0x29: case 0x2a: case 0x2b: case 0x2c: case 0x2f: return; // the LED strips: no reply
+	case 0x29: // WS2812_SetNumLEDs: channel 0..3, then a count (3 bytes) or four part lengths (9)
+		if (payload == 3 || payload == 9) {
+			const unsigned channel = data[0];
+			const std::string key = "ws2812-" + std::to_string(channel);
+			if (first_time(key)) {
+				char text[128];
+				if (payload == 3)
+					std::snprintf(text, sizeof(text), "bridge: WS2812 channel %u: %u LEDs",
+						channel, unsigned(data[1] | (unsigned(data[2]) << 8)));
+				else
+					std::snprintf(text, sizeof(text), "bridge: WS2812 channel %u: parts %u+%u+%u+%u",
+						channel, unsigned(data[1] | (unsigned(data[2]) << 8)),
+						unsigned(data[3] | (unsigned(data[4]) << 8)),
+						unsigned(data[5] | (unsigned(data[6]) << 8)),
+						unsigned(data[7] | (unsigned(data[8]) << 8)));
+				log(text);
+			}
+		}
+		return;
+	case 0x2f: { // WS2812_NodeSetLED: [channel] [n] [node lamp frame's cmd + body] [pad]
+		if (payload < 3) return;
+		const unsigned channel = data[0], n = data[1];
+		if (n < 1 || payload < size_t(n) + 2) return;
+		// The bridge's strip connectors: channel 0 speakers (node 7), channel 1 topper (node 14),
+		// channel 2 cabinet strips (node 2), as the rig's s3bridge maps every title.
+		static const uint8_t slots[4] = { 7, 14, 2, 0 };
+		const uint8_t slot = channel < 4 ? slots[channel] : 0;
+		if (!slot || !m_inventory.found) return;
+		std::vector<uint8_t> inner(data + 2, data + 2 + n);
+		inner.push_back(0); // the node frame's checksum is not carried by the bridge command
+		m_outputs.wide_frame(m_inventory, slot, inner.data(), inner.size(), now_ns);
+		return;
+	}
+	case 0x2a: case 0x2b: case 0x2c: return; // the other LED strip commands: no reply
 	case 0x40:
 		if (first_time("cmd40")) log("bridge: cmd 0x40 (" + hex_text(f.data(), f.size()) + "), no reply");
 		return;

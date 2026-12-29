@@ -38,13 +38,22 @@ int switch_node(int group)
 
 int lamp_driver_node(int group, const std::string &folder, const std::string &version)
 {
+	// The device table's group is the board's 1-based place in the title's node directory. The
+	// directory's order is fixed by the hardware slots: node 2 (cabinet strips), 4 (QR), 7 (speaker
+	// strips), 14 (topper strips), 0 (CPU), 1 (cabinet), 8/9/10 (playfield), 12/13 (topper).
 	int node;
 	switch (group) {
-	case 1: case 3: case 5: case 6: node = 1; break; // cabinet / coin door
+	case 1: node = 2; break;   // cabinet light strips (ws2812node)
+	case 2: node = 4; break;   // QR reader
+	case 3: node = 7; break;   // backbox speaker lights (ws2812node)
+	case 4: node = 14; break;  // bridge-attached topper LEDs
+	case 5: node = 0; break;   // CPU board's own lights
+	case 6: node = 1; break;   // cabinet / coin door
 	case 7: node = 8; break;
 	case 8: node = 9; break;
 	case 9: node = 10; break;
-	case 10: node = 11; break;
+	case 10: node = 12; break;
+	case 11: node = 13; break;
 	default: return -1;
 	}
 	return spike3_profiles::topper_group_node(folder, version, group, node);
@@ -148,7 +157,7 @@ struct master_table
 
 namespace {
 
-constexpr uint16_t CALLOUT_MAX = 1200; // cabinet callouts are 1000+N; above this a callout is garbage
+constexpr uint16_t CALLOUT_MAX = 4096; // cabinet strips 1500+N and speaker rings 1000+N; above this a callout is garbage
 
 struct array_hit
 {

@@ -2,14 +2,15 @@
 """Default Spike 3 regression runner.
 
 Runs the thread-context test (spike3_test_threads), the JIT translate-ahead test (spike3_test_jit), the LCD readback test
-(spike3_test_lcd), the audio HLE test (spike3_test_audio), and then the full
+(spike3_test_lcd), the audio HLE test (spike3_test_audio), the device-output decoder test
+(spike3_test_outputs), and then the full
 five-set test_host.py suite, each in a fresh temporary working directory:
 
     python src/spike3/test_suite.py --dll build/installer/plugin/Release/vpmu64.dll \
         --roms D:\\VPinballX-10.9.0\\PinMAME\\roms
 
 The DLL path defaults to the usual Release build output when found, and the test
-executables default to spike3_test_threads/spike3_test_jit/spike3_test_lcd/spike3_test_audio beside it. Set SPIKE3_ROMS to avoid
+executables default to spike3_test_threads/spike3_test_jit/spike3_test_lcd/spike3_test_audio/spike3_test_outputs beside it. Set SPIKE3_ROMS to avoid
 passing --roms on every run; set SPIKE3_ANGLE/SPIKE3_FFMPEG as for test_host.py.
 """
 import argparse
@@ -57,6 +58,11 @@ def default_jit(dll):
     return dll.parent / name
 
 
+def default_outputs(dll):
+    name = 'spike3_test_outputs.exe' if os.name == 'nt' else 'spike3_test_outputs'
+    return dll.parent / name
+
+
 def link_roms(work, roms):
     target = work / 'roms'
     if os.name == 'nt':
@@ -84,12 +90,13 @@ def remove_work(work, linked_roms):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description='Run spike3_test_threads, spike3_test_jit, spike3_test_lcd, spike3_test_audio and the full test_host.py suite')
+    parser = argparse.ArgumentParser(description='Run spike3_test_threads, spike3_test_jit, spike3_test_lcd, spike3_test_audio, spike3_test_outputs and the full test_host.py suite')
     parser.add_argument('--dll', default=None, help='path to vpmu64.dll / libvpmu.so')
     parser.add_argument('--threads', default=None, help='path to spike3_test_threads executable')
     parser.add_argument('--jit', default=None, help='path to spike3_test_jit executable')
     parser.add_argument('--lcd', default=None, help='path to spike3_test_lcd executable')
     parser.add_argument('--audio', default=None, help='path to spike3_test_audio executable')
+    parser.add_argument('--outputs', default=None, help='path to spike3_test_outputs executable')
     parser.add_argument('--roms', default=os.environ.get('SPIKE3_ROMS'),
                         help='directory holding <set>.zip ROM sets (or set SPIKE3_ROMS)')
     parser.add_argument('--images', default=None,
@@ -113,6 +120,9 @@ def main(argv=None):
     audio = Path(args.audio) if args.audio else default_audio(dll)
     if not audio.is_file():
         raise SystemExit(f'Audio test not found: {audio} (build the spike3_test_audio target)')
+    outputs = Path(args.outputs) if args.outputs else default_outputs(dll)
+    if not outputs.is_file():
+        raise SystemExit(f'Outputs test not found: {outputs} (build the spike3_test_outputs target)')
     roms = Path(args.roms).resolve() if args.roms else None
     if roms and not roms.is_dir():
         raise SystemExit(f'ROM directory not found: {roms}')
@@ -143,6 +153,11 @@ def main(argv=None):
     audio_result = subprocess.run([str(audio)], env=env)
     results.append(('spike3_test_audio', audio_result.returncode))
     print(f'=== spike3_test_audio rc={audio_result.returncode} ===', flush=True)
+
+    print(f'=== spike3_test_outputs ===', flush=True)
+    outputs_result = subprocess.run([str(outputs)], env=env)
+    results.append(('spike3_test_outputs', outputs_result.returncode))
+    print(f'=== spike3_test_outputs rc={outputs_result.returncode} ===', flush=True)
 
     for game in games:
         work = Path(tempfile.mkdtemp(prefix=f'vpmu-spike3-{game}-'))

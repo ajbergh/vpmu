@@ -9,7 +9,7 @@ int main()
 	inv.found = true;
 	inv.drivers = { { .manual_id = 5, .node = 8, .bit = 3 }, { .manual_id = 5, .node = 10, .bit = 6 },
 		{ .manual_id = 16, .node = 8, .bit = 6 } };
-	inv.lamps = { { .manual_id = 1, .node = 8, .bit = 0 } };
+	inv.lamps = { { .manual_id = 1, .node = 8, .bit = 0 }, { .manual_id = 1500, .node = 2, .bit = 431 } };
 	spike3_outputs outputs;
 	outputs.start({});
 	outputs.pokemon_servos = true;
@@ -52,4 +52,15 @@ int main()
 	outputs.frame(inv, 8, stop, sizeof(stop), 2400000000);
 	outputs.sample(2400000000, heldsol, sizeof(heldsol), lamps, sizeof(lamps));
 	assert(!heldsol[16]);
+	// a cabinet strip's wide frame (netbridge 0x2f): channel 431 is in bank 4 (384 + 47), and its
+	// manual callout 1500 is past the pin nodes' 96 channels and single-byte lookup
+	std::vector<uint8_t> wide_lamps(2000, 0);
+	const uint8_t ws[] = {0x92, 0x80, 47, 200, 0};
+	outputs.wide_frame(inv, 2, ws, sizeof(ws), 2400000000);
+	outputs.sample(2400000000, heldsol, sizeof(heldsol), wide_lamps.data(), wide_lamps.size());
+	assert(wide_lamps[1500] == 200);
+	uint16_t ids[4];
+	uint8_t values[4];
+	const unsigned dirty = outputs.take_dirty_lamps(ids, values, 4);
+	assert(dirty == 1 && ids[0] == 1500 && values[0] == 200);
 }

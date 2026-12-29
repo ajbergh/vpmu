@@ -38,9 +38,12 @@ std::vector<spike3_machine::board> boards_for(const std::string &folder, bool ne
 		result.push_back(board{ slot, large ? 0x2C40102Bu : 0x042D502Bu, family, large ? "LPC1313" : "LPC1112_101" });
 	};
 	add(1, "pinnode", false);
-	if (star) add(2, "ws2812node", true);
+	// Every Spike 3 title has the cabinet light strips (node 2) and the backbox speaker lights
+	// (node 7) as ws2812node boards in its node directory; the game sends their lamp frames through
+	// the netbridge (host commands 0x29/0x2f), not the node bus.
+	add(2, "ws2812node", true);
 	result.push_back(board{ 4, 0x00140040, "node4", "LPC1124_303", false, true });
-	if (star || acdc) add(7, "ws2812node", true);
+	add(7, "ws2812node", true);
 	const bool large = acdc || folder == "fallout_pro" || newer_playfield
 		|| (pokemon_le && version_at_least(version, 0, 86));
 	add(8, "pinnode", large);

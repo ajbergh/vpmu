@@ -72,6 +72,13 @@ int topper_group_node(const std::string &folder, const std::string &version, int
 		if (group == 9) return 12;
 		if (group == 10) return 13;
 	}
+	// Transformers and Walking Dead have no playfield node 10 in their directory: their
+	// ninth and tenth groups are the topper's ws2812node (12) and pin node (13)
+	if ((folder == "transformers_mtmte_le" || folder == "walking_dead_remastered_le"))
+	{
+		if (group == 9) return 12;
+		if (group == 10) return 13;
+	}
 	return fallback;
 }
 

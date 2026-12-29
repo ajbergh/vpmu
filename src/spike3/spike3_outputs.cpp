@@ -15,6 +15,7 @@ namespace {
 // channels (12 groups of 8), and the 1.43 image is the strict embedded-mode one
 struct lamp_ev { uint16_t channel = 0; uint8_t level = 0, time = 0; };
 constexpr unsigned PIN_CHANNELS = 96;
+constexpr unsigned WIDE_CHANNELS = 512;
 
 // The selected channels of a SetLEDMultiple2 payload: a single index, an explicit list (command bit
 // 0x20, ended by the first byte with its high bit set), or grouped selectors (payload[0] bit 7 set:
@@ -71,23 +72,26 @@ bool select_channels(uint8_t command, const uint8_t *payload, size_t length, uns
 
 // 0x80-0xbf: brightness (command bits 0-1), timing mode (bits 2-4), index list / selector control
 // (bit 5); the embedded-bank form is mode 0x10
-bool parse_multiple2(uint8_t command, const uint8_t *payload, size_t length, std::vector<lamp_ev> &events)
+bool parse_multiple2(uint8_t command, const uint8_t *payload, size_t length, unsigned channels, std::vector<lamp_ev> &events)
 {
 	if (!length) return false;
 	uint8_t mode = command & 0x1cu;
 	uint16_t base = 0;
+	unsigned local_channels = channels;
 	if (mode == 0x10u) {
-		// the 1.43 pin node refuses the reserved low bits and a nested mode escape, and bank 0 only
+		// the 1.43 pin node refuses the reserved low bits and a nested mode escape; a strip
+		// board uses the bank number in the high bits for its channels past 96
 		if ((payload[0] & 3u) || (payload[0] & 0x1cu) == 0x10u) return false;
 		const unsigned bank = payload[0] >> 5;
-		if (bank > 0) return false;
+		if (bank * PIN_CHANNELS >= channels) return false;
 		base = uint16_t(bank * PIN_CHANNELS);
+		local_channels = std::min<unsigned>(PIN_CHANNELS, channels - base);
 		mode = payload[0] & 0x1cu;
 		payload++;
 		length--;
 	}
 	size_t position = 0;
-	if (!select_channels(command, payload, length, PIN_CHANNELS, PIN_CHANNELS / 8 - 1, events, position)) return false;
+	if (!select_channels(command, payload, length, local_channels, local_channels / 8 - 1, events, position)) return false;
 	const size_t selected = events.size();
 	const bool grouped = (payload[0] & 0x80u) != 0;
 	const uint8_t *bits = nullptr;
@@ -123,13 +127,14 @@ bool parse_multiple2(uint8_t command, const uint8_t *payload, size_t length, std
 			events[i].time = alternate;
 		}
 		events[i].channel = uint16_t(events[i].channel + base);
+		if (events[i].channel >= channels) return false;
 	}
 	return true; // trailing bytes are ignored, as the original grammar does
 }
 
 // 0xc0-0xcf (a pin node): [first channel LE16][common time][levels...], or with common time 255 a
 // [time, level] pair per channel
-bool parse_contiguous(const uint8_t *payload, size_t length, std::vector<lamp_ev> &events)
+bool parse_contiguous(const uint8_t *payload, size_t length, unsigned channels, std::vector<lamp_ev> &events)
 {
 	if (length < 3) return false;
 	const unsigned first = unsigned(payload[0]) | (unsigned(payload[1]) << 8);
@@ -137,7 +142,7 @@ bool parse_contiguous(const uint8_t *payload, size_t length, std::vector<lamp_ev
 	const size_t tail = length - 3;
 	if (common == 255 && (tail & 1)) return false;
 	const size_t selected = common == 255 ? tail / 2 : tail;
-	if (first >= PIN_CHANNELS || selected > PIN_CHANNELS - first) return false;
+	if (first >= channels || selected > channels - first) return false;
 	events.clear();
 	for (size_t i = 0; i < selected; i++) {
 		lamp_ev e;
@@ -174,14 +179,15 @@ void spike3_outputs::ensure_lookup(const spike3_inventory &inv)
 	m_lookup_drivers = inv.drivers.size();
 	m_lookup_lamps = inv.lamps.size();
 	m_driver_lookup.assign(65536, -1);
-	m_lamp_lookup.assign(65536, -1);
+	m_lamp_lookup.assign(32u * WIDE_CHANNELS, -1);
 	for (size_t i = 0; i < inv.drivers.size(); i++) {
 		const auto &d = inv.drivers[i];
 		if (d.node < 256 && d.bit < 256) m_driver_lookup[(uint32_t(d.node) << 8) | d.bit] = int32_t(i);
 	}
 	for (size_t i = 0; i < inv.lamps.size(); i++) {
 		const auto &d = inv.lamps[i];
-		if (d.node < 256 && d.bit < 256) m_lamp_lookup[(uint32_t(d.node) << 8) | d.bit] = int32_t(i);
+		if (d.node >= 0 && d.node < 32 && d.bit >= 0 && d.bit < int(WIDE_CHANNELS))
+			m_lamp_lookup[(uint32_t(d.node) * WIDE_CHANNELS) | uint32_t(d.bit)] = int32_t(i);
 	}
 }
 
@@ -221,13 +227,14 @@ spike3_outputs::coil &spike3_outputs::coil_for(const spike3_inventory &inv, uint
 	return none;
 }
 
-spike3_outputs::lamp &spike3_outputs::lamp_for(const spike3_inventory &inv, uint8_t slot, uint8_t channel, uint64_t now_ns)
+spike3_outputs::lamp &spike3_outputs::lamp_for(const spike3_inventory &inv, uint8_t slot, uint16_t channel, uint64_t now_ns)
 {
 	static lamp none;
 	none.node = -1;
 	none.updates = 0;
+	if (slot >= 32 || channel >= WIDE_CHANNELS) return none;
 	ensure_lookup(inv);
-	const uint32_t key = (uint32_t(slot) << 8) | channel;
+	const uint32_t key = uint32_t(slot) * WIDE_CHANNELS | channel;
 	const int32_t row = m_lamp_lookup[key];
 	if (row >= 0 && size_t(row) < inv.lamps.size()) {
 		const spike3_device_row &d = inv.lamps[size_t(row)];
@@ -331,27 +338,40 @@ void spike3_outputs::frame(const spike3_inventory &inv, uint8_t slot, const uint
 		}
 		break;
 	}
-	default: {
+	default:
 		m_counts[(uint32_t(cmd) << 8) | slot]++;
-		std::vector<lamp_ev> events;
-		bool parsed = false;
-		if (cmd >= 0x80 && cmd <= 0xbf) parsed = parse_multiple2(cmd, inner + 1, len - 2, events);
-		else if (cmd >= 0xc0 && cmd <= 0xcf) parsed = parse_contiguous(inner + 1, len - 2, events);
-		else break;
-		if (!parsed) {
-			m_bad_led++;
-			break;
-		}
-		for (const lamp_ev &e : events) {
-			lamp &l = lamp_for(inv, slot, uint8_t(e.channel), now_ns);
-			if (l.node < 0) continue;
-			l.level = e.level;
-			l.time = e.time;
-			l.updates++;
-		}
+		apply_leds(inv, slot, cmd, inner + 1, len - 2, now_ns, PIN_CHANNELS);
 		break;
 	}
+}
+
+void spike3_outputs::apply_leds(const spike3_inventory &inv, uint8_t slot, uint8_t cmd, const uint8_t *payload,
+	size_t length, uint64_t now_ns, unsigned channels)
+{
+	std::vector<lamp_ev> events;
+	bool parsed = false;
+	if (cmd >= 0x80 && cmd <= 0xbf) parsed = parse_multiple2(cmd, payload, length, channels, events);
+	else if (cmd >= 0xc0 && cmd <= 0xcf) parsed = parse_contiguous(payload, length, channels, events);
+	else return;
+	if (!parsed) {
+		m_bad_led++;
+		return;
 	}
+	for (const lamp_ev &e : events) {
+		lamp &l = lamp_for(inv, slot, e.channel, now_ns);
+		if (l.node < 0) continue;
+		l.level = e.level;
+		l.time = e.time;
+		l.updates++;
+	}
+}
+
+void spike3_outputs::wide_frame(const spike3_inventory &inv, uint8_t slot, const uint8_t *inner, size_t len, uint64_t now_ns)
+{
+	if (len < 2) return;
+	const uint8_t cmd = inner[0];
+	m_counts[(uint32_t(cmd) << 8) | slot]++;
+	apply_leds(inv, slot, cmd, inner + 1, len - 2, now_ns, WIDE_CHANNELS);
 }
 
 // The node's local reflex (Kiki's nodebus_output.c reflex_primary_active / reflex_secondary_reached):

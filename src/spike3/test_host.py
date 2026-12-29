@@ -71,7 +71,7 @@ def main(dll, game, images=None):
     if not lib.PinmameIsGameRomsetAvailable(game.encode()) or lib.PinmameRun(game.encode()):
         raise SystemExit('Check set ID, build options and extracted image path')
     start = time.monotonic()
-    served = armed = lamps = False
+    served = armed = lamps = cabinet = False
     second = -1
     try:
         while time.monotonic() - start < 100 and samples < 44100 * 48:
@@ -82,6 +82,8 @@ def main(dll, game, images=None):
             if int(t) != second:
                 second = int(t)
                 lamps |= any(lib.PinmameGetLamp(i) for i in range(1, 404))
+                if game.startswith('acdr_'):
+                    cabinet |= any(lib.PinmameGetLamp(i) for i in range(1500, 1932))
                 if second % 5 == 0:
                     print(f'{second}s guest, {time.monotonic()-start:.2f}s wall, {pictures} pictures')
             if t >= 15 and not pictures and not audible:
@@ -102,10 +104,11 @@ def main(dll, game, images=None):
         lib.PinmameStop()
     saved = nv.stat().st_size if nv.exists() else 0
     print(f'{frames=} {pictures=} {second_frames=} {second_pictures=} '
-          f'{samples=} {audible=} {lamps=} {served=} {armed=} {saved=}')
+          f'{samples=} {audible=} {lamps=} {cabinet=} {served=} {armed=} {saved=}')
     dual = game.startswith('fallout_')
     if not all((samples >= 44100 * 48, pictures, audible, lamps, served, armed, saved,
-                not dual or (second_frames and second_pictures))):
+                not dual or (second_frames and second_pictures),
+                not game.startswith('acdr_') or cabinet)):
         raise SystemExit(1)
 
 

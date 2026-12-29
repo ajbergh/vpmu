@@ -41,6 +41,9 @@ public:
 	void set_game_held(const std::vector<std::pair<uint8_t, uint8_t>> &drivers);
 	// One inner frame addressed to a board: inner[0] the command, inner[len-1] its checksum
 	void frame(const spike3_inventory &inv, uint8_t slot, const uint8_t *inner, size_t len, uint64_t now_ns);
+	// A WS2812 strip's lamp frame (netbridge command 0x2f): the same node grammar, with up to 512
+	// channels rather than a pin node's 96. The slot is the strip board's node address.
+	void wide_frame(const spike3_inventory &inv, uint8_t slot, const uint8_t *inner, size_t len, uint64_t now_ns);
 	// A switch of a board changed: a coil with a local rule whose primary contact is that switch (and
 	// polarity) fires its pulse on the board, the way the node firmware's reflex does
 	void switch_changed(const spike3_inventory &inv, uint8_t slot, uint8_t bit, bool closed, uint64_t now_ns);
@@ -106,5 +109,6 @@ private:
 	std::set<std::string> m_noted; // what was noted once
 	std::function<void (const std::string &)> m_log;
 	coil &coil_for(const spike3_inventory &inv, uint8_t slot, uint8_t index, uint64_t now_ns);
-	lamp &lamp_for(const spike3_inventory &inv, uint8_t slot, uint8_t channel, uint64_t now_ns);
+	lamp &lamp_for(const spike3_inventory &inv, uint8_t slot, uint16_t channel, uint64_t now_ns);
+	void apply_leds(const spike3_inventory &inv, uint8_t slot, uint8_t cmd, const uint8_t *payload, size_t length, uint64_t now_ns, unsigned channels);
 };
