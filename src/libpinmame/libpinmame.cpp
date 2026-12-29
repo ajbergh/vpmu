@@ -77,6 +77,15 @@ static char _aliasFromFile[50];
 
 extern "C" void libpinmame_log_info(const char* format, ...);
 
+static bool display_trace_enabled()
+{
+   static const bool enabled = [] {
+      const char* const v = getenv("SPIKE3_DISPLAY_TRACE");
+      return v && *v && v[0] != '0';
+   }();
+   return enabled;
+}
+
 static int _mechInit[MECH_MAXMECH];
 static PinmameMechInfo _mechInfo[MECH_MAXMECH];
 
@@ -564,7 +573,7 @@ static bool UpdatePinmameDisplayBitmap(PinmameDisplay* pDisplay, struct mame_bit
 {
 	static std::atomic<unsigned> debug_calls{0};
 	const unsigned debug_call = debug_calls.fetch_add(1, std::memory_order_relaxed) + 1;
-	const bool debug_trace = debug_call <= 5 || debug_call % 600 == 0;
+	const bool debug_trace = display_trace_enabled() && (debug_call <= 5 || debug_call % 600 == 0);
 	UINT8* __restrict const dst = (UINT8*)pDisplay->pData;
 	bool diff = false;
 	const int height = pDisplay->layout.height; // layout->start
@@ -3527,7 +3536,8 @@ static void SetupMsgApiVideoDisplays()
             : IsBGRADisplay(layout->type) ? CTLPI_DISPLAY_FORMAT_SBGRA8888
             : CTLPI_DISPLAY_FORMAT_SRGB888;
          def.srcId.GetRenderFrame = &GetDisplayFrame;
-         libpinmame_log_info("VPMU display source registered: id=%d %ux%u format=%d", int(def.srcId.id.resId), def.srcId.width, def.srcId.height, int(def.srcId.frameFormat));
+         if (display_trace_enabled())
+            libpinmame_log_info("VPMU display source registered: id=%d %ux%u format=%d", int(def.srcId.id.resId), def.srcId.width, def.srcId.height, int(def.srcId.frameFormat));
          if ((layout->type & CORE_SEGMASK) != CORE_VIDEO)
          {
             def.srcId.identifyFormat = ((core_gameData->gen & (GEN_SAM | GEN_SPA | GEN_ALVG_DMD2 | GEN_PINHECK | GEN_SPIKE1)) || (strncasecmp(Machine->gamedrv->name, "smb", 3) == 0) || (strncasecmp(Machine->gamedrv->name, "cueball", 7) == 0)) ? CTLPI_DISPLAY_ID_FORMAT_BITPLANE4 : CTLPI_DISPLAY_ID_FORMAT_BITPLANE2; // pinHeck: the raw DMD's 16 levels

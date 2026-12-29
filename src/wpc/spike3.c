@@ -30,6 +30,12 @@ static int jitOpen; /* the block list is in use and its file left empty (spike3_
 static void spike3_save_blocks(int empty);
 static UINT8 spike3_swSnapshot[CORE_MAXSWCOL];
 
+static int spike3_env_enabled(const char *name)
+{
+	const char *v = getenv(name);
+	return v && *v && v[0] != '0';
+}
+
 #ifdef LIBPINMAME
 extern void libpinmame_log_info(const char *format, ...);
 static void spike3_log(const char *line) { libpinmame_log_info("Spike 3: %s", line); }
@@ -168,8 +174,8 @@ static void spike3_swChanged(int m, int closed)
 	if (m < 0 || m >= CORE_MAXSWCOL * 8) return;
 	logical = spike3_m2sw(m / 8, m % 8);
 	if (logical == 11 || logical == 12) closed = !closed;
-	// Temporary trough diagnostics (switches 15-20).
-	if (logical >= 15 && logical <= 20) {
+	// Optional trough diagnostics (switches 15-20), enabled with SPIKE3_TROUGH_LOG=1.
+	if (logical >= 15 && logical <= 20 && spike3_env_enabled("SPIKE3_TROUGH_LOG")) {
 		char text[96];
 		snprintf(text, sizeof(text), "trough host edge sw=%d closed=%d", logical, closed ? 1 : 0);
 		spike3_log(text);
@@ -242,7 +248,7 @@ static PINMAME_VIDEO_UPDATE(spike3_lcd_video)
 {
 	static unsigned debug_calls;
 	const unsigned debug_call = ++debug_calls;
-	const int trace = debug_call <= 5 || debug_call % 600 == 0;
+	const int trace = spike3_env_enabled("SPIKE3_DISPLAY_TRACE") && (debug_call <= 5 || debug_call % 600 == 0);
 	unsigned seq;
 	const UINT8 *pixels = s3_lcd(&seq);
 	if (trace) {

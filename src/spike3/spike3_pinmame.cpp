@@ -476,8 +476,12 @@ void s3_io(int (*read_switch)(int), const uint8_t *snapshot, unsigned snapshot_l
 		auto log_apply = [&](int id, bool closed) {
 			if (s.input_trace_enabled)
 				s.trace("A " + std::to_string(host_wall_us()) + " " + std::to_string(id) + " " + (closed ? "1" : "0"));
-			// Temporary trough diagnostics (switches 15-20): what the board/guest receives.
-			if (id >= 15 && id <= 20) {
+			// Optional trough diagnostics (switches 15-20), enabled with SPIKE3_TROUGH_LOG=1.
+			static const bool trough_log = [] {
+				const char *v = std::getenv("SPIKE3_TROUGH_LOG");
+				return v && *v && v[0] != '0';
+			}();
+			if (trough_log && id >= 15 && id <= 20) {
 				char text[128];
 				snprintf(text, sizeof(text), "trough guest switch sw=%d closed=%d at_ns=%llu", id, closed ? 1 : 0, (unsigned long long)now);
 				if (s.log) s.log(text);
