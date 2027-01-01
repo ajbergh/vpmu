@@ -144,7 +144,7 @@ set(_vpmu_sources
    rombuild/sets_data.cpp rombuild/source.h rombuild/source.cpp rombuild/inflate64.cpp rombuild/unity.h rombuild/unity.cpp
    rombuild/aes.h rombuild/aes.cpp rombuild/msi.h rombuild/msi.cpp rombuild/package.h rombuild/package.cpp
    rombuild/pyinstaller.h rombuild/pyinstaller.cpp rombuild/partclone.h rombuild/partclone.cpp
-   rombuild/choices.h rombuild/choices.cpp
+   rombuild/choices.h rombuild/choices.cpp rombuild/spike2_root.cpp
    "${VPMU_ROOT}/scripts/spike3/spk-extract/spike_extract_crypto.cpp"
    "${VPMU_ROOT}/scripts/spike3/spk-extract/spike_extract_filesystem.cpp"
    "${VPMU_ROOT}/scripts/spike3/spk-extract/spike_extract_hash.cpp"

@@ -71,6 +71,17 @@ struct GodotUnlocked;
 
 using Bytes = std::vector<uint8_t>;
 
+// The legacy Spike 2 developer build from an extracted card: a root partition folder and the name of
+// its game folder. The set takes the game folder's files, the root partition files the program loads,
+// and optionally boot/zImage; it can also write the PinMAME ROM block for src/wpc/spike2.c.
+struct Spike2RootOptions
+{
+   fs::path boot_dir;      // optional extracted boot partition holding zImage
+   fs::path rom_block;     // optional file for ROM_START ... ROM_END
+   bool folder = false;    // also make a folder set with hard links/copies
+   bool no_zip = false;    // write no zip set
+};
+
 class Builder
 {
 public:
@@ -155,6 +166,10 @@ public:
    // The game's software: one file, a Pedretti kit's files, or one folder. Returns the set's zip (a folder: the
    // output folder). Throws BuildError (SetSkipped) or Cancelled
    std::string build(const std::vector<fs::path>& inputs, const fs::path& out_dir);
+   // The legacy Spike 2 ROM-set builder ported from scripts/spike2/make_romset.py
+   std::string build_spike2_root(const fs::path& root, const std::string& game_folder,
+                                 const std::string& set_name, const fs::path& out_dir,
+                                 const Spike2RootOptions& options = {});
 
    // A folder's build: how many sets it built, kept or passed over, how many files gave none, each file's line
    // ("built", "skipped", "failed"), and its last line

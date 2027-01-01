@@ -4724,6 +4724,48 @@ void test_pb_disk(const fs::path& dir)
    check(!rombuild::pb_game_of_image(in / "other.img.gz"), "another disk's image is not");
 }
 
+
+// Stern Spike 2: the legacy developer build from an extracted root partition, in rombuild
+void test_spike2_root(const fs::path& dir)
+{
+   const fs::path root = dir / "spike2-root";
+   const fs::path roms = dir / "spike2-roms";
+   const fs::path boot = dir / "spike2-boot";
+   fs::create_directories(root / "games" / "testgame" / "assets");
+   fs::create_directories(root / "etc");
+   fs::create_directories(root / "usr" / "local" / "spike");
+   fs::create_directories(boot);
+   save(root / "games" / "testgame" / "game", Bytes{ 1, 2, 3, 4 });
+   save(root / "games" / "testgame" / "image.bin", Bytes{ 9, 9 });
+   save(root / "games" / "testgame" / "assets" / "a.dat", Bytes{ 5, 6 });
+   save(root / "etc" / "fstab", Bytes{ 7 });
+   save(root / "etc" / "ld.so.cache", Bytes{ 8 });
+   save(root / "usr" / "local" / "spike" / "VERSION.txt", Bytes{ '1', '\n' });
+   save(boot / "zImage", Bytes{ 10, 11 });
+   rombuild::Builder b;
+   rombuild::Spike2RootOptions options;
+   options.boot_dir = boot;
+   options.folder = true;
+   options.rom_block = dir / "spike2.root-block.txt";
+   const std::string made = b.build_spike2_root(root, "testgame", "test_set_100", roms, options);
+   check(fs::is_regular_file(made) && made.find("test_set_100.zip") != std::string::npos,
+         "Spike 2 root builder writes the zip set");
+   check(fs::is_regular_file(roms / "test_set_100" / "games" / "testgame" / "game")
+         || fs::is_regular_file(roms / "test_set_100" / "game"),
+         "Spike 2 root builder writes the folder set");
+   check(fs::is_regular_file(roms / "test_set_100" / "boot" / "zImage")
+         || fs::is_regular_file(roms / "test_set_100" / "root" / "etc" / "fstab"),
+         "Spike 2 root builder keeps the game and root files");
+   std::ifstream block(dir / "spike2.root-block.txt");
+   const std::string text((std::istreambuf_iterator<char>(block)), {});
+   check(text.find("ROM_START(test_set_100)") != std::string::npos &&
+         text.find("ROM_REGION(0x00004000, REGION_USER1, 0)") != std::string::npos &&
+         text.find("ROM_LOAD(\"game\", 0x00000000, 0x00000004, CRC(") != std::string::npos &&
+         text.find("ROM_LOAD(\"root/etc/fstab\"") != std::string::npos &&
+         text.find("boot/zImage") == std::string::npos && text.find("image.bin") == std::string::npos,
+         "Spike 2 root builder writes the ROM block: " + text);
+}
+
 int main()
 {
    const fs::path dir = env_path("VPMU_TEST_DIR");
@@ -4740,6 +4782,7 @@ int main()
       std::printf("(VPMU_TEST_BIG=0: past 4 GB left out)\n");
    test_spk(dir);
    test_spike_cards(dir);
+   test_spike2_root(dir);
    test_update_packages(dir);
    test_folder(dir);
    test_choices();
