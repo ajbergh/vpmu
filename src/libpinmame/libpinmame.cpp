@@ -75,7 +75,6 @@ static void* _p_userData = nullptr;
 
 static char _aliasFromFile[50];
 
-extern "C" void libpinmame_log_info(const char* format, ...);
 
 static bool display_trace_enabled()
 {
@@ -3446,7 +3445,7 @@ static DisplayFrame GetDisplayFrame(void* callContext)
       const PinmameDisplay* pDisplay = _displays[layout->index];
       static std::atomic<unsigned> debug_calls{0};
       const unsigned call = debug_calls.fetch_add(1, std::memory_order_relaxed) + 1;
-      if (call <= 5 || call % 600 == 0) {
+      if (display_trace_enabled() && (call <= 5 || call % 600 == 0)) {
          const unsigned width = pDisplay->layout.width;
          const unsigned height = pDisplay->layout.height;
          const unsigned depth = pDisplay->layout.depth;

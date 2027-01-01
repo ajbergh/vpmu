@@ -60,10 +60,10 @@ function Invoke-CMakeBuild {
 
 # Same targets and package layout as .github/workflows/vpmu.yml, plus Spike 3.
 Invoke-CMakeBuild -S $root -B "$build\plugin" -A x64 -DBUILD_STATIC=OFF -DPINMAME_VPMU=ON -DPINMAME_SPIKE2=ON `
-    -DPINMAME_SPIKE3=ON -DPINMAME_CGC=ON -DPINMAME_SPOOKY=ON -DPINMAME_PROC=ON -DPINMAME_FAST=ON `
+    -DPINMAME_SPIKE3=ON -DPINMAME_CGC=ON -DPINMAME_SPOOKY=ON -DPINMAME_PROC=ON -DPINMAME_FAST=ON -DPINMAME_PB=ON `
     "-DSPIKE2_DYNARMIC_DIR=$DynarmicDir" "-DCGC_DYNARMIC_DIR=$DynarmicDir"
 Invoke-CMakeBuild --build "$build\plugin" --config Release --parallel $Jobs --target vpmu_plugin
-Invoke-CMakeBuild -S "$root\src\vpmu-app" -B "$build\app" -A x64
+Invoke-CMakeBuild -S "$root\src\vpmu-app" -B "$build\app" -A x64 -DVPMU_ROMBUILD_TESTS=ON -DVPMU_APP_FAST=ON
 Invoke-CMakeBuild --build "$build\app" --config Release --parallel $Jobs
 
 $viewer = "$build\viewer-src"
@@ -71,7 +71,7 @@ New-Item -ItemType Directory -Force -Path $viewer, $OutputDir | Out-Null
 @'
 cmake_minimum_required(VERSION 3.20)
 project(vpmu_view CXX)
-add_executable(vpmu_view "${SRC}/spike2_lptest.cpp" "${SRC}/spike2_lpview.cpp")
+add_executable(vpmu_view "${SRC}/spike2_lptest.cpp" "${SRC}/spike2_lpview.cpp" "${SRC}/vpmu_view.manifest")
 target_compile_definitions(vpmu_view PRIVATE SPIKE2_LPTEST_VIEW _CRT_SECURE_NO_WARNINGS)
 target_compile_features(vpmu_view PRIVATE cxx_std_20)
 target_compile_options(vpmu_view PRIVATE /utf-8)
@@ -87,8 +87,19 @@ $plugin = "$stage\plugins\vpmu"
 New-Item -ItemType Directory -Path $plugin, "$stage\scripts", "$stage\source" | Out-Null
 try {
     $files = 'plugin.cfg', 'plugin-vpmu64.dll', 'vpmu64.dll', 'spooky_host.exe', 'proc_host.py',
-             'ftd2xx.dll', 'ftd2xx32.dll', 'pinproc.pyd', 'pinproc.pyd.LICENSE.txt'
+             'ftd2xx.dll', 'ftd2xx32.dll', 'pinproc.pyd', 'pinproc.pyd.LICENSE.txt',
+             'pinproc.cp314-win_amd64.pyd', 'pinproc.cp314-win_amd64.pyd.LICENSE.txt',
+             'vpmu_fast_gd.dll', 'elf_host.exe'
     foreach ($file in $files) { Copy-Item -LiteralPath "$build\plugin\Release\$file" -Destination $plugin }
+    # What starts an MPF game (Haggis Pinball's Fathom Revisited, HEXA Pinball's games)
+    $mpf = Join-Path $plugin 'mpf'
+    New-Item -ItemType Directory -Force -Path (Join-Path $mpf 'vpmu_fast_link') | Out-Null
+    foreach ($file in 'vpmu_mpf.py', 'vpmu_mpf_bundle.py', 'vpmu_set_zip.py', 'vpmu_mpf_zip.dll') {
+        Copy-Item -LiteralPath "$build\plugin\Release\mpf\$file" -Destination $mpf
+    }
+    foreach ($file in '__init__.py', 'protocol_vpmu.py') {
+        Copy-Item -LiteralPath "$build\plugin\Release\mpf\vpmu_fast_link\$file" -Destination (Join-Path $mpf 'vpmu_fast_link')
+    }
     foreach ($file in $angleFiles) { Copy-Item -LiteralPath "$AngleDir\$file" -Destination $plugin }
     Copy-Item -LiteralPath "$build\app\Release\VPMU.exe", "$build\viewer\Release\vpmu_view.exe" -Destination $stage
     Copy-Item -LiteralPath "$root\src\vpx-plugin\stubs\spike2.vbs", "$root\src\vpx-plugin\stubs\cgc.vbs" -Destination "$stage\scripts"

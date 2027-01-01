@@ -105,7 +105,7 @@ def main(argv=None):
     parser.add_argument('games', nargs='*', default=GAMES, help='sets to test (default: all five)')
     args = parser.parse_args(argv)
 
-    dll = Path(args.dll) if args.dll else default_dll()
+    dll = (Path(args.dll) if args.dll else default_dll()).resolve()
     if not dll.is_file():
         raise SystemExit(f'Plugin library not found: {dll}')
     threads = Path(args.threads) if args.threads else default_threads(dll)
