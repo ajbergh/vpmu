@@ -1,6 +1,7 @@
 #include "spike_extract_image.hpp"
 
 #include "spike_extract_crypto.hpp"
+#include "spike_extract_direct.hpp"
 #include "spike_extract_filesystem.hpp"
 #include "spike_extract_hash.hpp"
 #include "spike_extract_win.hpp"
@@ -8,6 +9,7 @@
 #include "nlohmann/json.hpp"
 
 #include <algorithm>
+#include <thread>
 #include <chrono>
 #include <array>
 #include <cstdio>
@@ -349,7 +351,7 @@ std::string host_guest_path(const std::filesystem::path& dest, const std::string
 
 std::vector<PendingDirLink>& pending_links()
 {
-   static std::vector<PendingDirLink> pending;
+   thread_local std::vector<PendingDirLink> pending;
    return pending;
 }
 
@@ -1275,7 +1277,6 @@ Result extract_kiki_spike3(const ExtractRequest& request)
       if (key.empty() && !request.key_file.empty() && request.key_file != "-")
          key = read_file(request.key_file);
       const auto dest = request.destination;
-      std::filesystem::create_directories(dest);
       int root_num = 0, game_num = 0;
       std::unique_ptr<fs::Ext> rootfs, gamefs;
       for (const auto& p : fs::partitions(image_path)) {
@@ -1294,23 +1295,45 @@ Result extract_kiki_spike3(const ExtractRequest& request)
       }
       if (!rootfs) throw std::runtime_error("no rootfs partition (with /etc/init.d) found — wrong key, or not a Spike 3 card");
       if (!gamefs) throw std::runtime_error("no game-data partition (with /spk/index) found");
+      if (!request.zip_output.empty()) {
+         emit_log(request, "Extracting SPIKE 3 card directly into the ROM set");
+         Result summary;
+         auto progress_cb = [&](double f) {
+            if (request.progress) request.progress("Building SPIKE 3 ROM set", f * 0.95);
+         };
+         const Result built = build_kiki_spike3_zip(std::shared_ptr<fs::Ext>(std::move(rootfs)),
+                                                    std::shared_ptr<fs::Ext>(std::move(gamefs)),
+                                                    request.zip_output, summary, progress_cb);
+         if (!built) return built;
+         if (request.progress) request.progress("Finished SPIKE 3 extraction", 1.0);
+         return summary;
+      }
+      std::filesystem::create_directories(dest);
       const std::string title = fs::game_dir(*gamefs);
       emit_log(request, "rootfs  p" + std::to_string(root_num) + " -> " + u8s(dest));
       auto report_progress = [&request](const std::string& stage, double f) {
          if (request.progress) request.progress(stage, f);
       };
-      const auto root_stats = dump_ext(*rootfs, 2, dest, {"lost+found"}, "",
-         [&](std::uint64_t done, std::uint64_t total, std::uint64_t, std::uint64_t) {
-            report_progress("Extracting SPIKE 3 root filesystem", total ? double(done) / double(total) : -1.0);
-         });
+      DumpStats root_stats, game_stats;
+      const auto games = dest / "games";
+      std::thread root_thread([&] {
+         root_stats = dump_ext(*rootfs, 2, dest, {"lost+found"}, "",
+            [&](std::uint64_t done, std::uint64_t total, std::uint64_t, std::uint64_t) {
+               report_progress("Extracting SPIKE 3 root filesystem", total ? double(done) / double(total) : -1.0);
+            });
+      });
+      std::thread game_thread([&] {
+         game_stats = dump_ext(*gamefs, 2, games, {"lost+found"}, "",
+            [&](std::uint64_t done, std::uint64_t total, std::uint64_t, std::uint64_t) {
+               report_progress("Extracting SPIKE 3 game data", total ? double(done) / double(total) : -1.0);
+            });
+      });
+      root_thread.join();
+      game_thread.join();
+      emit_log(request, "rootfs  p" + std::to_string(root_num) + " -> " + u8s(dest));
       emit_log(request, "          " + std::to_string(root_stats.files) + " files " +
                std::to_string(root_stats.bytes / 1e6) + " MB");
-      const auto games = dest / "games";
       emit_log(request, "games   p" + std::to_string(game_num) + " -> " + u8s(games));
-      const auto game_stats = dump_ext(*gamefs, 2, games, {"lost+found"}, "",
-         [&](std::uint64_t done, std::uint64_t total, std::uint64_t, std::uint64_t) {
-            report_progress("Extracting SPIKE 3 game data", total ? double(done) / double(total) : -1.0);
-         });
       emit_log(request, "          " + std::to_string(game_stats.files) + " files " +
                std::to_string(game_stats.bytes / 1e6) + " MB");
       emit_log(request, "materializing mutable state: data, connectivity, tmp, var/tmp");
@@ -1349,7 +1372,6 @@ Result extract_kiki_spike2(const ExtractRequest& request)
    try {
       const auto image = request.image;
       const auto dest = request.destination;
-      std::filesystem::create_directories(dest);
       int root_num = 0, game_num = 0;
       std::unique_ptr<fs::Ext> rootfs, gamefs;
       int boot_num = 0;

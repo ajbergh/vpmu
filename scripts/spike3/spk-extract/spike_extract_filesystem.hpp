@@ -61,6 +61,7 @@ public:
    std::vector<std::uint8_t> read(std::uint32_t ino);
    void read_to(std::uint32_t ino, std::FILE* out);
    void read_to(std::uint32_t ino, const std::filesystem::path& out);
+   void stream(std::uint32_t ino, const std::function<void(const std::uint8_t*, std::size_t)>& emit);
    std::string md5(std::uint32_t ino);
    std::vector<std::uint8_t> read_head(std::uint32_t ino, std::size_t n);
    struct DirEntry {

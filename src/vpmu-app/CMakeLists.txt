@@ -148,8 +148,10 @@ set(_vpmu_sources
    "${VPMU_ROOT}/scripts/spike3/spk-extract/spike_extract_crypto.cpp"
    "${VPMU_ROOT}/scripts/spike3/spk-extract/spike_extract_filesystem.cpp"
    "${VPMU_ROOT}/scripts/spike3/spk-extract/spike_extract_hash.cpp"
+   "${VPMU_ROOT}/scripts/spike3/spk-extract/spike_extract_direct.cpp"
    "${VPMU_ROOT}/scripts/spike3/spk-extract/spike_extract_image.cpp"
    "${VPMU_ROOT}/scripts/spike3/spk-extract/spike_extract_win.cpp"
+   "${VPMU_ROOT}/scripts/spike3/spk-extract/spike_extract_zip.cpp"
    "${VPMU_ROOT}/scripts/spike3/spk-extract/spike_extract.hpp"
    "${VPMU_ROOT}/scripts/spike3/spk-extract/spike_extract_reader.hpp"
    "${VPMU_ROOT}/scripts/spike3/spk-extract/spike_extract_crypto.hpp"
@@ -259,8 +261,10 @@ if(VPMU_ROMBUILD_TESTS)
    "${VPMU_ROOT}/scripts/spike3/spk-extract/spike_extract_crypto.cpp"
    "${VPMU_ROOT}/scripts/spike3/spk-extract/spike_extract_filesystem.cpp"
    "${VPMU_ROOT}/scripts/spike3/spk-extract/spike_extract_hash.cpp"
+   "${VPMU_ROOT}/scripts/spike3/spk-extract/spike_extract_direct.cpp"
    "${VPMU_ROOT}/scripts/spike3/spk-extract/spike_extract_image.cpp"
-   "${VPMU_ROOT}/scripts/spike3/spk-extract/spike_extract_win.cpp")
+   "${VPMU_ROOT}/scripts/spike3/spk-extract/spike_extract_win.cpp"
+   "${VPMU_ROOT}/scripts/spike3/spk-extract/spike_extract_zip.cpp")
    if(WIN32)
       list(APPEND _vpmu_rombuild_test_sources platform_win.cpp)
    else()

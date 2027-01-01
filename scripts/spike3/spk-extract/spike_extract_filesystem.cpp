@@ -753,6 +753,39 @@ void Ext::read_to(std::uint32_t ino, std::FILE* out)
    if (written < size) zeros(size - written);
 }
 
+void Ext::stream(std::uint32_t ino, const std::function<void(const std::uint8_t*, std::size_t)>& emit)
+{
+   const auto node = inode(ino);
+   const auto [mode, size] = stat(ino);
+   (void)mode;
+   std::uint64_t written = 0;
+   auto zeros = [&](std::uint64_t n) {
+      std::vector<std::uint8_t> z(static_cast<std::size_t>(std::min<std::uint64_t>(n, 1 << 20)), 0);
+      while (n) {
+         const std::size_t take = static_cast<std::size_t>(std::min<std::uint64_t>(n, z.size()));
+         emit(z.data(), take);
+         n -= take;
+      }
+   };
+   for (const auto& e : blocklist(ino, node)) {
+      const std::uint64_t pos = e.logical_block * _bs;
+      if (pos >= size) continue;
+      if (pos > written) { zeros(pos - written); written = pos; }
+      if (!e.initialized) {
+         const std::uint64_t n = std::min<std::uint64_t>(e.blocks * _bs, size - pos);
+         zeros(n);
+         written += n;
+         continue;
+      }
+      stream_extent(e.physical_block, e.blocks, size - pos,
+                    [&](std::uint64_t, const std::uint8_t* p, std::size_t n) {
+                       emit(p, n);
+                       written += n;
+                    });
+   }
+   if (written < size) zeros(size - written);
+}
+
 void Ext::read_to(std::uint32_t ino, const std::filesystem::path& path)
 {
    if (!path.parent_path().empty()) std::filesystem::create_directories(path.parent_path());

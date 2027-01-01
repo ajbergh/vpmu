@@ -2344,6 +2344,7 @@ std::string Builder::open_spike3(const fs::path& input, const std::string& card,
          request.image = input;
          request.destination = dest;
          request.key_bytes = bytes;
+         request.zip_output = scratch_dir / "card.zip";
          request.raw_cache = scratch_dir / "card.raw";
          request.log = [this](const std::string& line) { say(line); };
          request.progress = [this](const std::string& what, double fraction) { stage(what, fraction); };
@@ -2360,14 +2361,43 @@ std::string Builder::open_spike3(const fs::path& input, const std::string& card,
             }
             throw BuildError(extracted.message);
          }
-         say("Extracted SPIKE 3 game to " + u8(dest));
-         const std::string made = install_spike3(dest, card, out_dir);
-         std::error_code removed;
-         if (made.size() > 4 && made.compare(made.size() - 4, 4, ".zip") == 0) {
-            fs::remove_all(dest, removed);
-            if (!removed) say("Removed the extracted SPIKE 3 copy " + u8(dest) + "; the ROM set is self-contained.");
+         if (!extracted.has_loader)
+            throw BuildError("Choose the full SPIKE 3 filesystem containing games and lib.");
+         const Spike3Set* match = nullptr;
+         for (const auto& set : spike3_sets) {
+            if (extracted.game_folder == set.folder && extracted.game_sha256 == set.digest) {
+               match = &set;
+               break;
+            }
          }
-         return made;
+         if (!match)
+            throw BuildError("Unknown SPIKE 3 game or unverified executable version in " + name_of(input) +
+               (extracted.game_sha256.empty() ? std::string() : " (game SHA-256 " + extracted.game_sha256 + ")"));
+         {
+            std::string version = match->version;
+            std::replace(version.begin(), version.end(), '.', '_');
+            const std::string suffix = "-" + version + "_spike3";
+            if (!card.empty() && !begins_with_i(card, std::string(match->stem) + suffix) &&
+                !begins_with_i(card, std::string(match->folder) + suffix))
+               throw BuildError("The SPIKE 3 card name and extracted game version do not match.");
+         }
+         const std::string id = match->id;
+         const auto dir = set_folder(out_dir, id);
+         const auto old_folder = dir / id;
+         std::error_code ec;
+         if (fs::exists(fs::symlink_status(old_folder, ec)))
+            throw BuildError("Replace the linked SPIKE 3 folder " + u8(old_folder) + " with a self-contained zip set: remove it first.");
+         fs::create_directories(dir, ec);
+         const auto target = dir / path_u8(id + ".zip");
+         fs::remove(target, ec);
+         fs::rename(scratch_dir / "card.zip", target, ec);
+         if (ec) {
+            ec.clear();
+            fs::copy_file(scratch_dir / "card.zip", target, fs::copy_options::overwrite_existing, ec);
+            if (ec) throw BuildError("Cannot write the SPIKE 3 ROM set to " + u8(target));
+         }
+         say("Built SPIKE 3 " + id + " ROM set at " + u8(target) + ".");
+         return u8(target);
       }
    }
 #endif

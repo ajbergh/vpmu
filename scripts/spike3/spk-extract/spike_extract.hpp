@@ -41,6 +41,9 @@ enum class Platform {
 struct Result {
    bool ok = true;
    std::string message;
+   std::string game_folder;
+   std::string game_sha256;
+   bool has_loader = false;
 
    static Result success() { return {}; }
    static Result failure(std::string error) { return {false, std::move(error)}; }
@@ -57,6 +60,7 @@ struct ExtractRequest {
    std::string image_member;
    std::function<void(const std::string&)> log;
    std::function<void(const std::string&, double)> progress;
+   std::filesystem::path zip_output;
 };
 
 struct RootInspection {

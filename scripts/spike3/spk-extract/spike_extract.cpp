@@ -187,6 +187,8 @@ int run_cli(const std::vector<std::string>& original)
    const auto key_path = take_option(rest, "--key", key_present, error);
    bool kiki = false;
    remove_flag(rest, "--kiki", kiki);
+   bool zip_present = false;
+   const auto zip_path = take_option(rest, "--zip", zip_present, error);
    bool json = false;
    remove_flag(rest, "--json", json);
    bool strings = false;
@@ -232,6 +234,7 @@ int run_cli(const std::vector<std::string>& original)
       std::string plat = "spike2";
       try { plat = fs::platform(image_path); } catch (...) {}
       Result r;
+      if (zip_present) req.zip_output = std::filesystem::u8path(zip_path);
       if (kiki) {
          if (plat == "spike3") {
             if (key_present) req.key_file = key_path_u8;
