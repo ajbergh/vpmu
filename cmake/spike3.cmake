@@ -50,6 +50,27 @@ set(_PINMAME_SPIKE3_SOURCES
    src/spike3/spike3_vfs.cpp
 )
 
+# Standalone C++ spike_extract scaffold (target spk_extract). The Python script stays
+# the active extractor until the native port is verified, so build this on request.
+if(PINMAME_SPIKE3 AND NOT TARGET spk_extract)
+   set(_spk_extract_dir ${_PINMAME_SPIKE3_LIST_DIR}/../scripts/spike3/spk-extract)
+   add_executable(spk_extract EXCLUDE_FROM_ALL
+      ${_spk_extract_dir}/spike_extract.cpp
+      ${_spk_extract_dir}/spike_extract_crypto.cpp
+      ${_spk_extract_dir}/spike_extract_image.cpp
+      ${_spk_extract_dir}/spike_extract_win.cpp)
+   target_include_directories(spk_extract PRIVATE ${_spk_extract_dir})
+   set_target_properties(spk_extract PROPERTIES
+      CXX_STANDARD 20
+      CXX_STANDARD_REQUIRED ON)
+   if(MSVC)
+      target_compile_options(spk_extract PRIVATE /GR /EHsc /W3 /bigobj /Zc:__cplusplus)
+      target_compile_definitions(spk_extract PRIVATE _SILENCE_CXX20_U8PATH_DEPRECATION_WARNING)
+   else()
+      target_compile_options(spk_extract PRIVATE -frtti -fno-strict-aliasing -w)
+   endif()
+endif()
+
 function(_pinmame_spike3_add_libraries reference_target)
    if(MSVC)
       get_target_property(_rt ${reference_target} MSVC_RUNTIME_LIBRARY)
