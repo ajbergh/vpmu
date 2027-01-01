@@ -144,8 +144,6 @@ FinishedLabelNoIcons=VPMU is installed and turned on in Visual Pinball X.%n%nNex
 ; first: Setup takes it out at its start, to look for Visual Pinball X (StartSearch)
 Source: "{#Src}\VPMU.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Src}\vpmu_view.exe"; DestDir: "{app}"; Flags: ignoreversion
-; private Python + spk-extract for encrypted SPIKE 3 cards (VPMU.exe finds it beside itself)
-Source: "{#Src}\spike3-tools\*"; DestDir: "{app}\spike3-tools"; Flags: ignoreversion recursesubdirs
 ; this setup, for the app's repairs (not when the repair runs this copy)
 Source: "{srcexe}"; DestDir: "{app}\setup"; DestName: "VPMU-setup.exe"; Flags: external ignoreversion; Check: NotTheKeptCopy
 ; its folders too (mpf). What Add a game puts in them (mpf\<version>, as in unity and python) is not Setup's: it stays

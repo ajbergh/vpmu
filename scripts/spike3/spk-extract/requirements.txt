@@ -1,3 +1,0 @@
-# AES-XTS support for encrypted Spike 3 images. Spike 2 extraction
-# remain standard-library-only because spike_extract imports this lazily.
-cryptography==50.0.0

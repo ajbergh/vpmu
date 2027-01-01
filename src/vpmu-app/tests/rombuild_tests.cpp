@@ -3223,31 +3223,6 @@ void test_spike3(const fs::path& dir)
    const auto card = dir / "ac_dc_remastered-0_87_0_spike3.Release.64G.sdcard-secure.raw.zip";
    std::ofstream(card) << "card";
    check(rombuild::Builder::find_software(root) == std::vector<fs::path>{ game }, "SPIKE 3 root discovery");
-   const auto tool_root = dir / "spike3-tools";
-   const auto python_dir = tool_root / "python";
-   const auto scripts_dir = tool_root / "spk-extract";
-   fs::create_directories(python_dir);
-   fs::create_directories(scripts_dir);
-   std::ofstream(python_dir / "python.exe") << "python";
-   std::ofstream(scripts_dir / "spike_extract.py") << "extract";
-   std::ofstream(scripts_dir / "spike_extract_win.py") << "windows";
-   const auto tools_file = tool_root / "spike3-tools.txt";
-   {
-      std::ofstream config(tools_file, std::ios::binary);
-      config << "\xef\xbb\xbf  \"" << u8(python_dir) << "\"  \r\n";
-      config << "; Python above, scripts below\r\n";
-      config << "  '" << u8(tool_root) << "'  \r\n";
-   }
-   fs::path python, scripts;
-   std::string why;
-   check(rombuild::spike3_tools_config(tools_file, python, scripts, why) &&
-      fs::equivalent(python, python_dir / "python.exe") && fs::equivalent(scripts, scripts_dir),
-      "SPIKE 3 tool configuration accepts BOM, whitespace, quotes, a Python directory and a tools parent");
-   fs::remove(scripts_dir / "spike_extract_win.py");
-   why.clear();
-   check(!rombuild::spike3_tools_config(tools_file, python, scripts, why) &&
-      why.find("spike_extract.py and spike_extract_win.py") != std::string::npos,
-      "SPIKE 3 tool configuration identifies the missing extractor script");
    auto rejects = [&](const std::vector<fs::path>& inputs, const std::string& reason) {
       rombuild::Builder b;
       try { b.build(inputs, dir / "out3"); }

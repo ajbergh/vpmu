@@ -144,7 +144,19 @@ set(_vpmu_sources
    rombuild/sets_data.cpp rombuild/source.h rombuild/source.cpp rombuild/inflate64.cpp rombuild/unity.h rombuild/unity.cpp
    rombuild/aes.h rombuild/aes.cpp rombuild/msi.h rombuild/msi.cpp rombuild/package.h rombuild/package.cpp
    rombuild/pyinstaller.h rombuild/pyinstaller.cpp rombuild/partclone.h rombuild/partclone.cpp
-   rombuild/choices.h rombuild/choices.cpp)
+   rombuild/choices.h rombuild/choices.cpp
+   "${VPMU_ROOT}/scripts/spike3/spk-extract/spike_extract_crypto.cpp"
+   "${VPMU_ROOT}/scripts/spike3/spk-extract/spike_extract_filesystem.cpp"
+   "${VPMU_ROOT}/scripts/spike3/spk-extract/spike_extract_hash.cpp"
+   "${VPMU_ROOT}/scripts/spike3/spk-extract/spike_extract_image.cpp"
+   "${VPMU_ROOT}/scripts/spike3/spk-extract/spike_extract_win.cpp"
+   "${VPMU_ROOT}/scripts/spike3/spk-extract/spike_extract.hpp"
+   "${VPMU_ROOT}/scripts/spike3/spk-extract/spike_extract_reader.hpp"
+   "${VPMU_ROOT}/scripts/spike3/spk-extract/spike_extract_crypto.hpp"
+   "${VPMU_ROOT}/scripts/spike3/spk-extract/spike_extract_filesystem.hpp"
+   "${VPMU_ROOT}/scripts/spike3/spk-extract/spike_extract_hash.hpp"
+   "${VPMU_ROOT}/scripts/spike3/spk-extract/spike_extract_image.hpp"
+   "${VPMU_ROOT}/scripts/spike3/spk-extract/spike_extract_win.hpp")
 if(WIN32)
    list(APPEND _vpmu_sources platform_win.cpp app.manifest)
 else()
@@ -154,8 +166,8 @@ else()
    endif()
 endif()
 add_executable(vpmu_app WIN32 MACOSX_BUNDLE ${_vpmu_sources})
-target_include_directories(vpmu_app PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${VPMU_ROOT}/src/libpinmame)
-target_compile_definitions(vpmu_app PRIVATE VPMU_VERSION="${VPMU_VERSION}")
+target_include_directories(vpmu_app PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${VPMU_ROOT}/src/libpinmame ${VPMU_ROOT}/ext ${VPMU_ROOT}/scripts/spike3/spk-extract)
+target_compile_definitions(vpmu_app PRIVATE VPMU_VERSION="${VPMU_VERSION}" _SILENCE_CXX20_U8PATH_DEPRECATION_WARNING)
 # A test build only: the update is read from a folder (VPMU_UPDATE_FROM) instead of GitHub. Never on in a release
 option(VPMU_UPDATE_TEST "test build: VPMU_UPDATE_FROM names a folder that stands in for VPMU's latest release" OFF)
 if(VPMU_UPDATE_TEST)
@@ -243,7 +255,12 @@ option(VPMU_ROMBUILD_TESTS "build vpmu_rombuild_tests" OFF)
 if(VPMU_ROMBUILD_TESTS)
    set(_vpmu_rombuild_sources ${_vpmu_sources})
    list(FILTER _vpmu_rombuild_sources INCLUDE REGEX "^rombuild/")
-   set(_vpmu_rombuild_test_sources tests/rombuild_tests.cpp tests/rombuild_fixtures.h common.cpp sha256.cpp ${_vpmu_rombuild_sources})
+   set(_vpmu_rombuild_test_sources tests/rombuild_tests.cpp tests/rombuild_fixtures.h common.cpp sha256.cpp ${_vpmu_rombuild_sources}
+   "${VPMU_ROOT}/scripts/spike3/spk-extract/spike_extract_crypto.cpp"
+   "${VPMU_ROOT}/scripts/spike3/spk-extract/spike_extract_filesystem.cpp"
+   "${VPMU_ROOT}/scripts/spike3/spk-extract/spike_extract_hash.cpp"
+   "${VPMU_ROOT}/scripts/spike3/spk-extract/spike_extract_image.cpp"
+   "${VPMU_ROOT}/scripts/spike3/spk-extract/spike_extract_win.cpp")
    if(WIN32)
       list(APPEND _vpmu_rombuild_test_sources platform_win.cpp)
    else()
@@ -253,8 +270,8 @@ if(VPMU_ROMBUILD_TESTS)
       endif()
    endif()
    add_executable(vpmu_rombuild_tests ${_vpmu_rombuild_test_sources})
-   target_include_directories(vpmu_rombuild_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-   target_compile_definitions(vpmu_rombuild_tests PRIVATE VPMU_VERSION="${VPMU_VERSION}")
+   target_include_directories(vpmu_rombuild_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${VPMU_ROOT}/ext ${VPMU_ROOT}/scripts/spike3/spk-extract)
+   target_compile_definitions(vpmu_rombuild_tests PRIVATE VPMU_VERSION="${VPMU_VERSION}" _SILENCE_CXX20_U8PATH_DEPRECATION_WARNING)
    if(VPMU_APP_SPOOKY_PROC)
       target_compile_definitions(vpmu_rombuild_tests PRIVATE VPMU_SPOOKY_PROC=1)
    endif()

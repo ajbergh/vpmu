@@ -23,19 +23,16 @@ source in place. Existing sets are preserved.
 
 On Windows, select a Stern `.sdcard-secure.raw.zip` or `.sdcard-secure.raw` and click
 **Build** to enter your own encryption key as hexadecimal bytes. The masked dialog
-passes it to the configured local extractor via standard input. The CLI accepts
+passes it to the built-in extractor. The CLI accepts
 `--key-file -` for a line of hexadecimal input. VPMU keeps extracted games under
 `%LOCALAPPDATA%\VPMU\images`. Allow space there for the expanded card and the game.
 A retry reuses the temporary card until the build finishes or stops. Pause holds the extractor, and Stop ends it.
 
-VPMU's Windows installer bundles a private Python 3.14 runtime with `cryptography`
-and the `spk-extract` scripts in `spike3-tools` beside `VPMU.exe`, so no separate
-Python or Kiki installation is needed. To use a different extractor installation,
-put the absolute path to `python.exe` on line one and the absolute directory containing
-`spike_extract.py` and `spike_extract_win.py` on line two of
-`%LOCALAPPDATA%\VPMU\spike3-tools.txt`; VPMU also accepts a Python installation
-directory, a parent of `spk-extract`, quotes, surrounding whitespace, a UTF-8 BOM,
-and `%VARIABLE%` paths in this file. This file contains paths only.
+VPMU decrypts and extracts Spike 3 cards with its built-in native C++ extractor
+(`scripts/spike3/spk-extract`): LUKS2/AES-XTS, ext4, FAT, SIDX and Windows link
+materialization are handled in-process, with no Python or external `spk-extract`
+installation required. The encryption key is supplied for that build only and is
+not stored.
 
 Alternatively, use **Choose extracted folder...** to pair the card with an existing
 readable filesystem. VPMU checks the card filename against the game and version.
@@ -201,7 +198,7 @@ No other release should be inferred to work from an edition or folder name.
 
 ## Measured with Transformers MTMTE LE 1.00.0 (`spike3boot`, Windows x64)
 
-The card's partitions are LUKS2 volumes; the set was extracted with Kiki's `spike_extract_win.py` and the
+The card's partitions are LUKS2 volumes; the set was extracted with VPMU's native extractor and the
 owner's OTP key (never stored in this repository).
 
 - The program loads through Stern's own dynamic linker and libraries and runs at about 12x real time with no drawing.

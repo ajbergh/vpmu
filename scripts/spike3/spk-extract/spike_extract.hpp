@@ -16,7 +16,19 @@
 
 namespace spike3::extract {
 
-inline constexpr std::string_view kVersion = "0.1.0-scaffold";
+inline constexpr std::string_view kVersion = "0.2.0";
+
+inline std::string u8s(const std::filesystem::path& path)
+{
+   const auto text = path.u8string();
+   return std::string(text.begin(), text.end());
+}
+
+inline std::string u8s_generic(const std::filesystem::path& path)
+{
+   const auto text = path.generic_u8string();
+   return std::string(text.begin(), text.end());
+}
 
 enum class Platform {
    unknown,
@@ -40,6 +52,7 @@ struct ExtractRequest {
    std::filesystem::path destination;
    std::filesystem::path raw_cache;
    std::filesystem::path key_file;
+   std::vector<std::uint8_t> key_bytes;
    std::string image_member;
 };
 
@@ -49,6 +62,7 @@ struct RootInspection {
    std::string version;
    std::string layout;
    std::string message;
+   std::string json_report;
 };
 
 // CLI entry point: `spk_extract IMAGE COMMAND [options...]`.

@@ -54,12 +54,24 @@ set(_PINMAME_SPIKE3_SOURCES
 # the active extractor until the native port is verified, so build this on request.
 if(PINMAME_SPIKE3 AND NOT TARGET spk_extract)
    set(_spk_extract_dir ${_PINMAME_SPIKE3_LIST_DIR}/../scripts/spike3/spk-extract)
+   set(_spk_zlib ${_PINMAME_SPIKE3_LIST_DIR}/../ext/zlib)
    add_executable(spk_extract EXCLUDE_FROM_ALL
       ${_spk_extract_dir}/spike_extract.cpp
       ${_spk_extract_dir}/spike_extract_crypto.cpp
+      ${_spk_extract_dir}/spike_extract_filesystem.cpp
+      ${_spk_extract_dir}/spike_extract_hash.cpp
       ${_spk_extract_dir}/spike_extract_image.cpp
-      ${_spk_extract_dir}/spike_extract_win.cpp)
-   target_include_directories(spk_extract PRIVATE ${_spk_extract_dir})
+      ${_spk_extract_dir}/spike_extract_win.cpp
+      ${_spk_zlib}/adler32.c
+      ${_spk_zlib}/crc32.c
+      ${_spk_zlib}/inffast.c
+      ${_spk_zlib}/inflate.c
+      ${_spk_zlib}/inftrees.c
+      ${_spk_zlib}/zutil.c)
+   target_include_directories(spk_extract PRIVATE ${_spk_extract_dir}
+      ${_PINMAME_SPIKE3_LIST_DIR}/../ext
+      ${_spk_zlib})
+   target_compile_definitions(spk_extract PRIVATE _CRT_SECURE_NO_WARNINGS)
    set_target_properties(spk_extract PROPERTIES
       CXX_STANDARD 20
       CXX_STANDARD_REQUIRED ON)
