@@ -8,6 +8,7 @@
 #include "package.h"
 #include "unity.h"
 #include "../sha256.h"
+#include "zlib.h"
 
 #include <algorithm>
 #include <cctype>
@@ -1150,7 +1151,7 @@ std::vector<std::string> Builder::digest_files(const std::vector<std::shared_ptr
    for (const Run& r : runs)
       total += r.len;
    const std::string stage_name = "Comparing the codes' files";
-   Bytes buf(1 << 20);
+   Bytes buf(4 << 20);
    for (size_t r = 0; r < runs.size();)
    {
       const int64_t input = runs[r].input;
@@ -1386,13 +1387,20 @@ std::string Builder::write_zip(const fs::path& out_dir, const std::string& set_n
       }
    }
 
-   std::vector<std::array<int64_t, 4>> runs;   // input, offset in it, length, destination
-   for (const auto& f : files)
+   struct ZipRun
    {
+      int64_t input = 0, offset = 0, length = 0, dest = 0;
+      size_t file = 0;
+      uint32_t crc = 0;
+   };
+   std::vector<ZipRun> runs;
+   for (size_t fi = 0; fi < files.size(); ++fi)
+   {
+      const auto& f = files[fi];
       if (f->source >= 0)
       {
          if (f->size > 0)
-            runs.push_back({ f->input, f->source, f->size, f->data_offset });
+            runs.push_back({ f->input, f->source, f->size, f->data_offset, fi, 0 });
          continue;
       }
       const int64_t bs = f->block_size, n_blocks = static_cast<int64_t>(f->blocks.size());
@@ -1408,17 +1416,19 @@ std::string Builder::write_zip(const fs::path& out_dir, const std::string& set_n
             j++;
          const int64_t len = std::min((j - i) * bs, f->size - i * bs), to = f->data_offset + i * bs;
          if (!f->nest)
-            runs.push_back({ f->input, f->part_start + static_cast<int64_t>(f->blocks[static_cast<size_t>(i)]) * bs, len, to });
+            runs.push_back({ f->input, f->part_start + static_cast<int64_t>(f->blocks[static_cast<size_t>(i)]) * bs, len, to, fi, 0 });
          else
             f->nest->each(f->part_start + static_cast<int64_t>(f->blocks[static_cast<size_t>(i)]) * bs, len,
-               [&](int64_t at, int64_t into, int64_t n) { runs.push_back({ f->input, at, n, to + into }); });
+               [&](int64_t at, int64_t into, int64_t n) { runs.push_back({ f->input, at, n, to + into, fi, 0 }); });
          i = j;
       }
    }
-   std::sort(runs.begin(), runs.end(), [](const auto& a, const auto& b) { return a[0] != b[0] ? a[0] < b[0] : a[1] < b[1]; });
+   std::sort(runs.begin(), runs.end(), [](const auto& a, const auto& b) {
+      return a.input != b.input ? a.input < b.input : a.offset < b.offset;
+   });
    int64_t total = 0;
    for (const auto& r : runs)
-      total += r[2];
+      total += r.length;
 
    std::string refused;
    {
@@ -1427,58 +1437,80 @@ std::string Builder::write_zip(const fs::path& out_dir, const std::string& set_n
       // Each input is read once, front to back. Runs that share bytes of it (two names for one file: hard links)
       // are filled from the same read
       int64_t copied = 0;
-      Bytes buf(1 << 20);
-      std::vector<std::array<int64_t, 4>> active;
+      Bytes buf(4 << 20);
+      std::vector<size_t> active;
       for (size_t at = 0; at < runs.size();)
       {
-         const int64_t input = runs[at][0];
+         const int64_t input = runs[at].input;
          std::unique_ptr<ForwardReader> reader = m_inputs[static_cast<size_t>(input)]();
-         while (!active.empty() || (at < runs.size() && runs[at][0] == input))
+         while (!active.empty() || (at < runs.size() && runs[at].input == input))
          {
             check();
             if (active.empty())
-               reader->skip_to(runs[at][1]);
+               reader->skip_to(runs[at].offset);
             const int64_t from = reader->position;
-            while (at < runs.size() && runs[at][0] == input && runs[at][1] <= from)
-               active.push_back(runs[at++]);
+            while (at < runs.size() && runs[at].input == input && runs[at].offset <= from)
+               active.push_back(at++);
             int64_t stop = from;
-            for (const auto& r : active)
-               stop = std::max(stop, r[1] + r[2]);
+            for (const size_t idx : active)
+               stop = std::max(stop, runs[idx].offset + runs[idx].length);
             stop = std::min(stop, from + static_cast<int64_t>(buf.size()));
-            if (at < runs.size() && runs[at][0] == input)
-               stop = std::min(stop, runs[at][1]);
+            if (at < runs.size() && runs[at].input == input)
+               stop = std::min(stop, runs[at].offset);
             const size_t n = static_cast<size_t>(stop - from);
             reader->read_exactly(buf.data(), n);
-            for (const auto& r : active)
+            for (const size_t idx : active)
             {
-               const int64_t upto = std::min(stop, r[1] + r[2]);
+               auto& r = runs[idx];
+               const int64_t upto = std::min(stop, r.offset + r.length);
                if (upto <= from)
                   continue;
-               output.write_at(r[3] + (from - r[1]), buf.data(), static_cast<size_t>(upto - from));
+               const size_t count = static_cast<size_t>(upto - from);
+               const uint8_t* data = buf.data();
+               output.write_at(r.dest + (from - r.offset), data, count);
+               r.crc = crc32_update(r.crc, data, count);
                copied += upto - from;
             }
-            active.erase(std::remove_if(active.begin(), active.end(), [stop](const auto& r) { return r[1] + r[2] <= stop; }), active.end());
+            active.erase(std::remove_if(active.begin(), active.end(), [&runs, stop](const size_t idx) {
+               return runs[idx].offset + runs[idx].length <= stop;
+            }), active.end());
             stage("Copying the game files", static_cast<double>(copied) / static_cast<double>(std::max<int64_t>(1, total)));
          }
       }
 
-      // CRCs from what landed in the zip
-      int64_t checked = 0;
-      for (auto& f : files)
+      // CRCs from the bytes copied above (combining runs in file order; sparse holes are zero bytes)
+      std::vector<std::vector<size_t>> by_file(files.size());
+      for (size_t ri = 0; ri < runs.size(); ++ri)
+         by_file[runs[ri].file].push_back(ri);
+      std::vector<uint8_t> zeros(1 << 20, 0);
+      for (size_t fi = 0; fi < files.size(); ++fi)
       {
+         auto& f = files[fi];
+         auto& fr = by_file[fi];
+         std::sort(fr.begin(), fr.end(), [&runs](size_t a, size_t b) { return runs[a].dest < runs[b].dest; });
          uint32_t crc = 0;
-         int64_t at = f->data_offset;
-         for (int64_t left = f->size; left > 0;)
+         int64_t pos = f->data_offset;
+         const int64_t end = f->data_offset + f->size;
+         for (const size_t idx : fr)
          {
-            check();
-            const size_t n = output.read_at(at, buf.data(), static_cast<size_t>(std::min<int64_t>(static_cast<int64_t>(buf.size()), left)));
-            if (n == 0)
-               throw EndOfStream("The zip ends early");
-            crc = crc32_update(crc, buf.data(), n);
-            left -= static_cast<int64_t>(n);
-            at += static_cast<int64_t>(n);
-            checked += static_cast<int64_t>(n);
-            stage("Checking the files", static_cast<double>(checked) / static_cast<double>(std::max<int64_t>(1, sizes)));
+            const auto& r = runs[idx];
+            while (pos < r.dest)
+            {
+               const size_t n = static_cast<size_t>(std::min<int64_t>(r.dest - pos, static_cast<int64_t>(zeros.size())));
+               crc = crc32_update(crc, zeros.data(), n);
+               pos += static_cast<int64_t>(n);
+            }
+            if (r.length > 0) {
+               if (pos == f->data_offset) crc = r.crc;
+               else crc = static_cast<uint32_t>(crc32_combine(crc, r.crc, static_cast<z_off_t>(r.length)));
+               pos += r.length;
+            }
+         }
+         while (pos < end)
+         {
+            const size_t n = static_cast<size_t>(std::min<int64_t>(end - pos, static_cast<int64_t>(zeros.size())));
+            crc = crc32_update(crc, zeros.data(), n);
+            pos += static_cast<int64_t>(n);
          }
          f->crc = crc;
       }
@@ -2251,6 +2283,19 @@ std::string Builder::open_spike3(const fs::path& input, const std::string& card,
       const auto home = local ? fs::path(local) / "VPMU" : fs::path();
       const auto images = home / "images";
       const auto dest = images / ("spike3-" + std::to_string(std::chrono::system_clock::now().time_since_epoch().count()));
+      const auto scratch_dir = images / (dest.filename().native() + L".tmp");
+      struct Scratch
+      {
+         fs::path path;
+         ~Scratch()
+         {
+            if (!path.empty())
+            {
+               std::error_code ec;
+               fs::remove_all(path, ec);
+            }
+         }
+      } scratch{scratch_dir};
       KeyRequest ask;
       ask.title = "SPIKE 3 encryption key";
       ask.question = "Enter the encryption key for " + card + ". The extracted game will be kept in " +
@@ -2299,6 +2344,7 @@ std::string Builder::open_spike3(const fs::path& input, const std::string& card,
          request.image = input;
          request.destination = dest;
          request.key_bytes = bytes;
+         request.raw_cache = scratch_dir / "card.raw";
          request.log = [this](const std::string& line) { say(line); };
          request.progress = [this](const std::string& what, double fraction) { stage(what, fraction); };
          stage("Opening SPIKE 3 card and extracting game", -1);

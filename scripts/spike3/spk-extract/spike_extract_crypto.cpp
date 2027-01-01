@@ -9,6 +9,7 @@
 #include <cstring>
 #include <fstream>
 #include <string>
+#include <thread>
 #include <utility>
 
 namespace spike3::extract::crypto {
@@ -62,6 +63,28 @@ inline std::uint8_t gmul(std::uint8_t a, std::uint8_t b)
       b >>= 1;
    }
    return p;
+}
+
+struct AesMixTables {
+   std::uint8_t m2[256], m3[256], m9[256], m11[256], m13[256], m14[256];
+   AesMixTables()
+   {
+      for (int i = 0; i < 256; ++i) {
+         const auto v = static_cast<std::uint8_t>(i);
+         m2[i] = gmul(v, 2);
+         m3[i] = gmul(v, 3);
+         m9[i] = gmul(v, 9);
+         m11[i] = gmul(v, 11);
+         m13[i] = gmul(v, 13);
+         m14[i] = gmul(v, 14);
+      }
+   }
+};
+
+const AesMixTables& mix_tables()
+{
+   static const AesMixTables tables;
+   return tables;
 }
 
 class Aes {
@@ -162,25 +185,27 @@ private:
 
    static void mix_columns(std::uint8_t s[16])
    {
+      const auto& t = mix_tables();
       for (int c = 0; c < 4; ++c) {
          std::uint8_t* p = s + 4 * c;
          const std::uint8_t a0 = p[0], a1 = p[1], a2 = p[2], a3 = p[3];
-         p[0] = std::uint8_t(gmul(a0, 2) ^ gmul(a1, 3) ^ a2 ^ a3);
-         p[1] = std::uint8_t(a0 ^ gmul(a1, 2) ^ gmul(a2, 3) ^ a3);
-         p[2] = std::uint8_t(a0 ^ a1 ^ gmul(a2, 2) ^ gmul(a3, 3));
-         p[3] = std::uint8_t(gmul(a0, 3) ^ a1 ^ a2 ^ gmul(a3, 2));
+         p[0] = std::uint8_t(t.m2[a0] ^ t.m3[a1] ^ a2 ^ a3);
+         p[1] = std::uint8_t(a0 ^ t.m2[a1] ^ t.m3[a2] ^ a3);
+         p[2] = std::uint8_t(a0 ^ a1 ^ t.m2[a2] ^ t.m3[a3]);
+         p[3] = std::uint8_t(t.m3[a0] ^ a1 ^ a2 ^ t.m2[a3]);
       }
    }
 
    static void inv_mix_columns(std::uint8_t s[16])
    {
+      const auto& t = mix_tables();
       for (int c = 0; c < 4; ++c) {
          std::uint8_t* p = s + 4 * c;
          const std::uint8_t a0 = p[0], a1 = p[1], a2 = p[2], a3 = p[3];
-         p[0] = std::uint8_t(gmul(a0, 14) ^ gmul(a1, 11) ^ gmul(a2, 13) ^ gmul(a3, 9));
-         p[1] = std::uint8_t(gmul(a0, 9) ^ gmul(a1, 14) ^ gmul(a2, 11) ^ gmul(a3, 13));
-         p[2] = std::uint8_t(gmul(a0, 13) ^ gmul(a1, 9) ^ gmul(a2, 14) ^ gmul(a3, 11));
-         p[3] = std::uint8_t(gmul(a0, 11) ^ gmul(a1, 13) ^ gmul(a2, 9) ^ gmul(a3, 14));
+         p[0] = std::uint8_t(t.m14[a0] ^ t.m11[a1] ^ t.m13[a2] ^ t.m9[a3]);
+         p[1] = std::uint8_t(t.m9[a0] ^ t.m14[a1] ^ t.m11[a2] ^ t.m13[a3]);
+         p[2] = std::uint8_t(t.m13[a0] ^ t.m9[a1] ^ t.m14[a2] ^ t.m11[a3]);
+         p[3] = std::uint8_t(t.m11[a0] ^ t.m13[a1] ^ t.m9[a2] ^ t.m14[a3]);
       }
    }
 
@@ -329,23 +354,42 @@ Result aes_xts_decrypt(std::span<const std::uint8_t> key,
    if (!data_aes.valid() || !tweak_aes.valid())
       return Result::failure("AES-XTS key is invalid");
    output.resize(input.size());
-   std::uint8_t tweak[16];
-   for (std::size_t offset = 0; offset < input.size(); offset += sector_size) {
-      std::memset(tweak, 0, sizeof(tweak));
-      const std::uint64_t sector = sector0 + offset / sector_size;
-      for (int i = 0; i < 8; ++i)
-         tweak[i] = std::uint8_t(sector >> (8 * i));
-      tweak_aes.encrypt(tweak, tweak);
-      for (std::size_t at = 0; at < sector_size; at += 16) {
-         std::uint8_t block[16];
-         for (int i = 0; i < 16; ++i)
-            block[i] = std::uint8_t(input[offset + at + i] ^ tweak[i]);
-         std::uint8_t plain[16];
-         data_aes.decrypt(block, plain);
-         for (int i = 0; i < 16; ++i)
-            output[offset + at + i] = std::uint8_t(plain[i] ^ tweak[i]);
-         xts_tweak_update(tweak);
+   auto decrypt_range = [&](std::size_t begin, std::size_t end) {
+      std::uint8_t tweak[16];
+      for (std::size_t offset = begin; offset < end; offset += sector_size) {
+         std::memset(tweak, 0, sizeof(tweak));
+         const std::uint64_t sector = sector0 + offset / sector_size;
+         for (int i = 0; i < 8; ++i)
+            tweak[i] = std::uint8_t(sector >> (8 * i));
+         tweak_aes.encrypt(tweak, tweak);
+         for (std::size_t at = 0; at < sector_size; at += 16) {
+            std::uint8_t block[16];
+            for (int i = 0; i < 16; ++i)
+               block[i] = std::uint8_t(input[offset + at + i] ^ tweak[i]);
+            std::uint8_t plain[16];
+            data_aes.decrypt(block, plain);
+            for (int i = 0; i < 16; ++i)
+               output[offset + at + i] = std::uint8_t(plain[i] ^ tweak[i]);
+            xts_tweak_update(tweak);
+         }
       }
+   };
+   const std::size_t sectors = input.size() / sector_size;
+   const unsigned cores = std::max(1u, std::thread::hardware_concurrency());
+   const std::size_t workers = input.size() >= (1u << 20) && sectors > 1
+      ? std::min<std::size_t>(sectors, std::min<unsigned>(cores, 8))
+      : 1;
+   if (workers <= 1) {
+      decrypt_range(0, input.size());
+   } else {
+      std::vector<std::thread> threads;
+      threads.reserve(workers);
+      for (std::size_t w = 0; w < workers; ++w) {
+         const std::size_t first = sectors * w / workers;
+         const std::size_t last = sectors * (w + 1) / workers;
+         threads.emplace_back(decrypt_range, first * sector_size, last * sector_size);
+      }
+      for (auto& thread : threads) thread.join();
    }
    return Result::success();
 }

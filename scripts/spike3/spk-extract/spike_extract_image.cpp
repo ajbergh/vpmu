@@ -8,6 +8,7 @@
 #include "nlohmann/json.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <array>
 #include <cstdio>
 #include <cstring>
@@ -136,6 +137,23 @@ std::filesystem::path join_guest_path(const std::filesystem::path& dest,
       : (real_path(target.parent_path()) / target.filename());
    if (!inside_root(root_resolved, target_resolved))
       throw std::runtime_error("guest path escapes extraction root: " + relative);
+   return target;
+}
+
+std::filesystem::path join_guest_path_under(const std::filesystem::path& root,
+                                             const std::string& relative)
+{
+   if (relative.empty()) return root;
+   std::filesystem::path target = root;
+   std::size_t start = 0;
+   while (start <= relative.size()) {
+      const auto end = relative.find('/', start);
+      const auto part = relative.substr(start, end == std::string::npos ? std::string::npos : end - start);
+      validate_component(part, relative);
+      target /= std::filesystem::u8path(part);
+      if (end == std::string::npos) break;
+      start = end + 1;
+   }
    return target;
 }
 
@@ -452,11 +470,13 @@ DumpStats dump_ext(fs::Ext& ext, std::uint32_t ino, const std::filesystem::path&
       }
       entries.push_back(std::move(entry));
    });
+   const auto dest_root = real_path(dest);
    std::uint64_t done_bytes = 0, done_files = 0;
+   auto last_progress = std::chrono::steady_clock::now();
    for (const auto& entry : entries) {
       std::string rel = entry.path;
       if (!rel.empty() && rel[0] == '/') rel.erase(0, 1);
-      const auto target = join_guest_path(dest, rel);
+      const auto target = join_guest_path_under(dest_root, rel);
       if (entry.kind == 'd') {
          std::filesystem::create_directories(target);
       } else if (entry.kind == 'l') {
@@ -470,8 +490,14 @@ DumpStats dump_ext(fs::Ext& ext, std::uint32_t ino, const std::filesystem::path&
          stats.bytes += entry.size;
          done_bytes += entry.size;
          ++done_files;
-         if (progress)
-            progress(done_bytes, total_bytes, done_files, total_files);
+         if (progress) {
+            const auto now = std::chrono::steady_clock::now();
+            if (done_files == total_files ||
+                now - last_progress >= std::chrono::milliseconds(100)) {
+               last_progress = now;
+               progress(done_bytes, total_bytes, done_files, total_files);
+            }
+         }
       }
    }
    finalize_pending_links();

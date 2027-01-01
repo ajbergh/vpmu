@@ -167,7 +167,10 @@ public:
             const std::size_t n = static_cast<std::size_t>(std::min<std::uint64_t>(16u << 20, member.compressed - at));
             const auto chunk = read_chunk(data_at + at, n);
             if (chunk.size() != n) throw std::runtime_error("zip member is truncated");
-            out.write(reinterpret_cast<const char*>(chunk.data()), static_cast<std::streamsize>(chunk.size()));
+            if (std::all_of(chunk.begin(), chunk.end(), [](std::uint8_t b) { return b == 0; }))
+               out.seekp(static_cast<std::streamoff>(chunk.size()), std::ios::cur);
+            else
+               out.write(reinterpret_cast<const char*>(chunk.data()), static_cast<std::streamsize>(chunk.size()));
             at += n;
             done += n;
             if (progress) progress(done, total);
@@ -202,7 +205,11 @@ public:
             }
             const std::size_t got = outbuf.size() - zs.avail_out;
             if (got) {
-               out.write(reinterpret_cast<const char*>(outbuf.data()), static_cast<std::streamsize>(got));
+               if (std::all_of(outbuf.begin(), outbuf.begin() + static_cast<std::ptrdiff_t>(got),
+                               [](std::uint8_t b) { return b == 0; }))
+                  out.seekp(static_cast<std::streamoff>(got), std::ios::cur);
+               else
+                  out.write(reinterpret_cast<const char*>(outbuf.data()), static_cast<std::streamsize>(got));
                done += got;
                if (progress) progress(done, total);
             }
@@ -221,7 +228,7 @@ public:
          out.seekp(static_cast<std::streamoff>(remain), std::ios::cur);
       }
       out.close();
-      if (done < total) {
+      {
          // Sparse holes are logically zero; set the final length.
          std::error_code ec;
          std::filesystem::resize_file(target, total, ec);
@@ -360,6 +367,7 @@ FileReader::FileReader(const std::filesystem::path& path) : _path(path)
    _file = std::fopen(path.c_str(), "rb");
 #endif
    if (!_file) return;
+   std::setvbuf(_file, nullptr, _IOFBF, 4 << 20);
    _ok = true;
    if (seek_file(_file, 0)) {
 #ifdef _WIN32
@@ -466,6 +474,8 @@ Result open_raw_image(const std::filesystem::path& input, const RawImageOptions&
          image.temporary = true;
       }
       if (!manifest.empty() && manifest_matches(target, manifest, identity)) {
+         if (options.log) options.log("reusing decompressed image: " + u8s(target));
+         if (options.progress) options.progress("Opening SPIKE 3 card: reusing decompressed image", 1.0);
          image.path = target;
          return Result::success();
       }
@@ -684,7 +694,7 @@ void Ext::stream_extent(std::uint64_t pblock, std::uint64_t count, std::uint64_t
 {
    const std::uint64_t span = std::min<std::uint64_t>(count * _bs, limit);
    std::uint64_t pos = 0;
-   const std::uint64_t chunk = 4ull << 20;
+   const std::uint64_t chunk = 8ull << 20;
    while (pos < span) {
       const std::size_t n = static_cast<std::size_t>(std::min<std::uint64_t>(chunk, span - pos));
       const auto data = pread(pblock * _bs + pos, n);
