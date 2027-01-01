@@ -71,6 +71,14 @@ struct GodotUnlocked;
 
 using Bytes = std::vector<uint8_t>;
 
+// The legacy Chicago Gaming Pulp Fiction developer build from an extracted root filesystem:
+// scripts/cgc/make_pf_romset.py, ported into rombuild.
+struct CgcRootOptions
+{
+   fs::path rom_block;     // optional file for ROM_START ... ROM_END
+   bool zip = false;       // also write <roms>/<set>.zip
+};
+
 // The legacy Spike 2 developer build from an extracted card: a root partition folder and the name of
 // its game folder. The set takes the game folder's files, the root partition files the program loads,
 // and optionally boot/zImage; it can also write the PinMAME ROM block for src/wpc/spike2.c.
@@ -170,6 +178,10 @@ public:
    std::string build_spike2_root(const fs::path& root, const std::string& game_folder,
                                  const std::string& set_name, const fs::path& out_dir,
                                  const Spike2RootOptions& options = {});
+   // The legacy Pulp Fiction ROM-set builder ported from scripts/cgc/make_pf_romset.py
+   std::string build_pulp_fiction_root(const fs::path& rootfs, const std::string& set_name,
+                                       const fs::path& roms_dir,
+                                       const CgcRootOptions& options = {});
 
    // A folder's build: how many sets it built, kept or passed over, how many files gave none, each file's line
    // ("built", "skipped", "failed"), and its last line

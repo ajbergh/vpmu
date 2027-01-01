@@ -4766,6 +4766,77 @@ void test_spike2_root(const fs::path& dir)
          "Spike 2 root builder writes the ROM block: " + text);
 }
 
+
+// Chicago Gaming Pulp Fiction: the legacy developer build from an extracted root filesystem, in rombuild
+void test_pulp_fiction_root(const fs::path& dir)
+{
+   const fs::path rootfs = dir / "pf-rootfs";
+   const fs::path roms = dir / "pf-roms";
+   const fs::path block_file = dir / "pf.block.txt";
+   const std::vector<std::string> files = {
+      "/home/ubuntu/pin/pin", "/home/ubuntu/pin/pru_spi.bin",
+      "/lib/ld-linux-armhf.so.3", "/etc/ld.so.cache",
+      "/lib/arm-linux-gnueabihf/libc.so.6", "/lib/arm-linux-gnueabihf/libdl.so.2",
+      "/lib/arm-linux-gnueabihf/libgcc_s.so.1", "/lib/arm-linux-gnueabihf/libm.so.6",
+      "/lib/arm-linux-gnueabihf/libpthread.so.0", "/lib/arm-linux-gnueabihf/librt.so.1",
+      "/usr/lib/arm-linux-gnueabihf/libFLAC.so.8",
+      "/usr/lib/arm-linux-gnueabihf/libSDL_mixer-1.2.so.0",
+      "/usr/lib/arm-linux-gnueabihf/libasound.so.2", "/usr/lib/arm-linux-gnueabihf/libdrm.so.2",
+      "/usr/lib/arm-linux-gnueabihf/libmad.so.0", "/usr/lib/arm-linux-gnueabihf/libmikmod.so.2",
+      "/usr/lib/arm-linux-gnueabihf/libogg.so.0", "/usr/lib/arm-linux-gnueabihf/libvorbis.so.0",
+      "/usr/lib/arm-linux-gnueabihf/libvorbisfile.so.3",
+      "/usr/local/lib/libSDL-1.2.so.0", "/usr/local/lib/libz.so.1",
+      "/usr/share/alsa/alsa.conf", "/usr/share/alsa/cards/aliases.conf",
+      "/usr/share/alsa/pcm/default.conf", "/usr/share/alsa/pcm/dmix.conf",
+      "/usr/share/alsa/pcm/dsnoop.conf",
+      "/lib/arm-linux-gnueabihf/libcrypto.so.1.0.0",
+      "/opt/scorbit/lib/libscorbit_sdk.so.2", "/usr/local/lib/libjansson.so.4"};
+   for (const auto& guest : files) {
+      fs::path target = rootfs;
+      std::size_t start = 0;
+      while (start < guest.size()) {
+         while (start < guest.size() && guest[start] == '/') ++start;
+         if (start >= guest.size()) break;
+         const auto end = guest.find('/', start);
+         target /= fs::path(guest.substr(start, end == std::string::npos ? std::string::npos : end - start));
+         if (end == std::string::npos) break;
+         start = end + 1;
+      }
+      fs::create_directories(target.parent_path());
+      save(target, Bytes{ 1, 2, 3, 4 });
+   }
+   const fs::path banks = rootfs / "home" / "ubuntu" / "pin" / "data";
+   fs::create_directories(banks);
+   save(banks / "zeta.bnk", Bytes{ 5, 6, 7 });
+   save(banks / "alpha.bnk", Bytes{ 8, 9 });
+   save(banks / "ignore.txt", Bytes{ 1 });
+
+   rombuild::Builder b;
+   rombuild::CgcRootOptions options;
+   options.rom_block = block_file;
+   options.zip = true;
+   std::string made;
+   try { made = b.build_pulp_fiction_root(rootfs, "pulpf_102", roms, options); }
+   catch (const std::exception& e) { check(false, std::string("Pulp Fiction root build threw: ") + e.what()); return; }
+   check(fs::is_regular_file(made + "/root/home/ubuntu/pin/pin") &&
+         fs::is_regular_file(made + "/root/home/ubuntu/pin/data/alpha.bnk") &&
+         fs::is_regular_file(made + "/root/home/ubuntu/pin/data/zeta.bnk") &&
+         !fs::exists(made + "/root/home/ubuntu/pin/data/ignore.txt") &&
+         fs::is_regular_file(roms / "pulpf_102.zip"),
+         "Pulp Fiction root builder writes the folder and zip sets");
+   std::ifstream block(block_file);
+   const std::string text((std::istreambuf_iterator<char>(block)), {});
+   check(text.find("ROM_START(pulpf_102)") != std::string::npos &&
+         text.find("ROM_LOAD(\"root/home/ubuntu/pin/pin\", 0x00000000, 0x00000004, CRC(") != std::string::npos &&
+         text.find("alpha.bnk") == std::string::npos &&
+         text.find("libcrypto.so.1.0.0") == std::string::npos,
+         "Pulp Fiction root builder writes the ROM block for the selected code: " + text);
+   rombuild::Builder b104;
+   const std::string made104 = b104.build_pulp_fiction_root(rootfs, "pulpf_104", dir / "pf-roms-104");
+   check(fs::is_regular_file(made104 + "/root/lib/arm-linux-gnueabihf/libcrypto.so.1.0.0"),
+         "Pulp Fiction root builder takes the 1.04 Scorbit files");
+}
+
 int main()
 {
    const fs::path dir = env_path("VPMU_TEST_DIR");
@@ -4783,6 +4854,7 @@ int main()
    test_spk(dir);
    test_spike_cards(dir);
    test_spike2_root(dir);
+   test_pulp_fiction_root(dir);
    test_update_packages(dir);
    test_folder(dir);
    test_choices();
