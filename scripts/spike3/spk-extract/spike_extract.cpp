@@ -2,6 +2,7 @@
 
 #include "spike_extract_filesystem.hpp"
 #include "spike_extract_image.hpp"
+#include "spike_extract_import.hpp"
 
 #include <algorithm>
 #include <filesystem>
@@ -28,6 +29,7 @@ void print_usage(std::ostream& out)
        << "  spk_extract IMAGE dump PART [/path] DEST [--key FILE]\n"
        << "  spk_extract IMAGE sidx|verify [FILE|LIMIT]\n"
        << "  spk_extract IMAGE imgbin [FILE] [--strings]\n"
+       << "  spk_extract import-root ROOT [--roms DIR] [--link]\n"
        << "  spk_extract inspect-root DIR [--json]\n"
        << "  spk_extract inspect-sysroot DIR --platform P --guest-abi ABI [--interpreter PATH] [--json]\n"
        << "  spk_extract inspect-library DIR [--json]\n"
@@ -114,6 +116,19 @@ int inspect_commands(const Options& original)
       // handled by callers through the JSON field.
       return 0;
    }
+   if (args[0] == "import-root") {
+      bool e = false, r = false, l = false;
+      const auto roms = take_option(args, "--roms", r, e);
+      remove_flag(args, "--link", l);
+      if (e || args.size() != 2) {
+         std::cerr << "usage: spk_extract import-root ROOT [--roms DIR] [--link]\n";
+         return 2;
+      }
+      const Result result = image::import_root(args[1],
+         r ? std::filesystem::u8path(roms) : std::filesystem::path(), l);
+      if (!result) { std::cerr << result.message << '\n'; return 1; }
+      return 0;
+   }
    if (args[0] == "plan-import") {
       bool e = false, rc = false, im = false, kp = false;
       const auto raw_cache = take_option(args, "--raw-cache", rc, e);
@@ -159,7 +174,7 @@ int run_cli(const std::vector<std::string>& original)
    Options args = original;
    if (args[0] == "inspect-root" || args[0] == "inspect-library" ||
        args[0] == "inspect-sysroot" || args[0] == "plan-import" ||
-       args[0] == "relink") {
+       args[0] == "relink" || args[0] == "import-root") {
       return inspect_commands(args);
    }
    if (args.size() < 2) { print_usage(std::cerr); return 2; }

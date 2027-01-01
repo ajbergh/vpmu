@@ -159,7 +159,7 @@ Do:
 3. Building the set in the app: the card image is MBR + FAT + LUKS2 partitions holding ext4. Add an AES-XTS
    (aes-xts-plain64, sector 512, 16 MiB data offset) and a LUKS2 unlock (PBKDF2-HMAC-SHA256, anti-forensic merge
    with SHA-256 over 4000 stripes, digest check; facts in ../kiki/tools/spk-extract/docs/spike3/format.md; the
-   Python reference spike_extract.py luks2_unlock shows the order) to the app's reader, ask the user for the
+   native reader in scripts/spike3/spk-extract shows the order) to the app's reader, ask the user for the
    OTP key the way the Spooky updates' keys are asked (a window, --key-file, used for that build only, kept
    nowhere), and read ext4 through the existing reader. Add the sets' CRCs to sets_data.cpp.
 4. Set names and the app's list: Transformers MTMTE LE 1.00.0 first.
@@ -202,7 +202,7 @@ Needs phases 1-4 for the first release; use the loop below for each further one.
 
 Ask the owner for the next card image and key path (the list is in the roadmap: Pokemon, Star Wars, The Walking
 Dead Remastered, Transformers, Fallout, AC/DC Remastered, and every later release). For each release:
-1. Extract it (spike_extract_win.py ... --kiki --key <file>), never committing anything of it.
+1. Extract it (`spk_extract IMAGE extractall <root> --kiki --key <file>`), never committing anything of it.
 2. Record its identity into src/spike3/RELEASES.md: netbridge version and CRC (spike3_machine::netbridge_crc
    must reproduce the CRC the game checks: look at "netbridge image okay" / "CRC mismatch" in a run), power
    board version and image hash, node firmware family and versions, display size(s), board list, edition.

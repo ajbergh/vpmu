@@ -248,7 +248,7 @@ Mirror the Spike 2 arrangement exactly (`src/wpc/spike2.c`, `spike2_pinmame.cpp`
    many files). Internal links and junctions are followed so the zip stands alone; empty directories are kept.
    Extracted folders and legacy directory junctions remain accepted. The card extraction/package path is:
    the app extracts with Kiki's local `spike_extract_win.py` (using the user's OTP key, never stored), matches
-   the executable digest, then builds the stored zip in `rombuild`; `import_root.py --roms` does the same from
+   the executable digest, then builds the stored zip in `rombuild`; `spk_extract import-root ROOT --roms` does the same from
    an already extracted folder. The sets' CRCs/digests live in `spike3_sets.inc`.
 4. **Building the set**: LUKS2/ext4 extraction is done by Kiki's `spike_extract.py`/`spk-extract` (AES-XTS,
    PBKDF2-SHA256, AF merge; format notes in `tools/spk-extract/docs/spike3/format.md`), invoked by the app's

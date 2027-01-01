@@ -48,9 +48,9 @@ the flippers.
 
 ## Using extracted games
 
-A set is named as Spike 2's are: the title, the version's major and two-digit minor, `h` for a Limited or Premium Edition, no suffix for a Pro and `e` for a Home Edition (e.g. `pokemon_087h`, `fallout_080`, `acdr_087h`, `swars_097h`, `tfmt_100h`, `twdr_093h`). Add a game and `import_root.py` build the extracted filesystem as one self-contained stored zip, `<set>.zip`, in the PinMAME `roms` folder, like Spike 2's sets. The zip is stored (not compressed), ZIP64 when over 4 GB, and contains the extracted root files under their paths (`games/<title>/...`, `lib/...`, `usr/...`); it is mapped whole and read on demand, so nothing is extracted when the set starts. An extracted folder or junction is still accepted for development.
+A set is named as Spike 2's are: the title, the version's major and two-digit minor, `h` for a Limited or Premium Edition, no suffix for a Pro and `e` for a Home Edition (e.g. `pokemon_087h`, `fallout_080`, `acdr_087h`, `swars_097h`, `tfmt_100h`, `twdr_093h`). Add a game, or run `spk_extract import-root ROOT --roms <roms dir>`, to build the extracted filesystem as one self-contained stored zip, `<set>.zip`, in the PinMAME `roms` folder, like Spike 2's sets. The zip is stored (not compressed), ZIP64 when over 4 GB, and contains the extracted root files under their paths (`games/<title>/...`, `lib/...`, `usr/...`); it is mapped whole and read on demand, so nothing is extracted when the set starts. An extracted folder or junction is still accepted for development.
 
-1. Use your own complete extracted filesystem. Add a game (or `import_root.py --roms`) writes
+1. Use your own complete extracted filesystem. Add a game (or `spk_extract import-root ROOT --roms`) writes
    `roms/<set>.zip`. Alternatively set `SPIKE3_IMAGES` to a directory containing
    `ac_dc_remastered-0.87.0/games/ac_dc_remastered/game` (or `ac_dc_remastered-0.87.0.zip`), or
    put a test filesystem under `roms/acdr_087h/`. Keep all sibling files and directories when using
@@ -92,7 +92,7 @@ and VPX. A save from before this (the written files alone, `S1NV`) still loads; 
 
 ### Importing a local extraction
 
-Run `python scripts/spike3/import_root.py ROOT` from the repository to identify a root by
+Run `spk_extract import-root ROOT` to identify a root by
 its known executable digest. Append `--roms ROM_DIRECTORY` to build the self-contained stored zip
 `<set>.zip` there (ZIP64 when over 4 GB); internal junctions and symlinks are followed, and empty
 directories are kept. `--link` creates the old directory junction instead. The command rejects

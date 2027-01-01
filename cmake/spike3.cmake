@@ -61,6 +61,7 @@ if(PINMAME_SPIKE3 AND NOT TARGET spk_extract)
       ${_spk_extract_dir}/spike_extract_filesystem.cpp
       ${_spk_extract_dir}/spike_extract_hash.cpp
       ${_spk_extract_dir}/spike_extract_image.cpp
+      ${_spk_extract_dir}/spike_extract_import.cpp
       ${_spk_extract_dir}/spike_extract_win.cpp
       ${_spk_zlib}/adler32.c
       ${_spk_zlib}/crc32.c
