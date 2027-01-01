@@ -287,6 +287,10 @@ extern struct RunningMachine *Machine;
 /* PinMAME: while nonzero, cpu_timeslice ignores the external time fence (options.time_fence).
    The OSD sets this for the FastFrames measurement window; defined in cpuexec.c */
 extern int time_fence_bypass;
+/* PinMAME: pace with a fine-grained host-clock fence when no external time fence is set; libpinmame enables it */
+extern int time_fence_default_fine;
+/* nonzero while either the external fence or the default fine fence is actively pacing this thread */
+int time_fence_active(void);
 
 
 

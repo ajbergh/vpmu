@@ -115,6 +115,9 @@
 #include "vidhrdw/generic.h"
 #include "palette.h"
 #include "harddisk.h"
+#ifdef LIBPINMAME
+extern void libpinmame_log_info(const char* format, ...);
+#endif
 #include "denormals.h"
 #if defined(PINMAME) && defined(PROC_SUPPORT)
 #include "p-roc/p-roc.h"
@@ -1157,7 +1160,11 @@ void force_partial_update(int scanline)
 	/* if there's a dirty bitmap and we didn't do any partial updates yet, handle it now */
 	if (full_refresh_pending && last_partial_scanline == 0)
 	{
-		fillbitmap(Machine->scrbitmap, get_black_pen(), NULL);
+#ifdef PINMAME
+		extern int core_screen_direct;
+		if (!core_screen_direct)
+#endif
+			fillbitmap(Machine->scrbitmap, get_black_pen(), NULL);
 		full_refresh_pending = 0;
 	}
 

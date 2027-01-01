@@ -134,6 +134,7 @@ static VIDEO_UPDATE(core_status);
 tPMoptions            pmoptions; /* PinMAME specific options */
 core_tGlobals         coreGlobals;
 volatile struct pinMachine *coreData = NULL;
+int core_screen_direct = 0; // a driver's readback owns the full screen bitmap; do not clear it on full refresh
 const core_tGameData *core_gameData = NULL;  /* data about the running game */
 
 /*---------------------
@@ -2123,8 +2124,22 @@ void core_updateSw(int flipEn) {
     if (locals.flipTimer[3] >= CORE_FLIPSTROKETIME) swFlip |= CORE_SWLRFLIPEOSBIT;
   }
   // Outside keyboard mode the buttons are the host's: write back only the EOS bits, or a host change since the read above is undone
-  core_setSwBits(flipSwCol, (UINT8)(g_fHandleKeyboard ? locals.flipMask : (locals.flipMask & (CORE_SWULFLIPEOSBIT | CORE_SWURFLIPEOSBIT | CORE_SWLLFLIPEOSBIT | CORE_SWLRFLIPEOSBIT))),
-                 (UINT8)(swFlip ^ coreGlobals.invSw[flipSwCol]));
+  {
+    const UINT8 inv = coreGlobals.invSw[flipSwCol];
+    const UINT8 mask = (UINT8)(g_fHandleKeyboard ? locals.flipMask : (locals.flipMask & (CORE_SWULFLIPEOSBIT | CORE_SWURFLIPEOSBIT | CORE_SWLLFLIPEOSBIT | CORE_SWLRFLIPEOSBIT)));
+    const UINT8 desired = (UINT8)(swFlip ^ inv);
+    const UINT8 old = core_setSwBits(flipSwCol, mask, desired);
+    if (core_swEdgeHook) {
+      unsigned bit;
+      int bit_index = 0;
+      for (bit = 1; bit <= 0x80; bit <<= 1, bit_index++) {
+        if (!(mask & bit)) continue;
+        const UINT8 now = (UINT8)(desired & bit);
+        if (((old ^ now) & bit) != 0)
+          core_swEdgeHook(flipSwCol * 8 + bit_index, ((now ^ inv) & bit) != 0);
+      }
+    }
+  }
 
   /*-- update core dependent switches --*/
   if (coreData->updSw)  coreData->updSw(g_fHandleKeyboard ? inports : NULL);
@@ -2429,6 +2444,7 @@ int core_getSwCol(int colEn) {
 /  Set/reset a switch
 /-----------------------*/
 void (*core_swChangedHook)(int swMatrixNo) = NULL;
+void (*core_swEdgeHook)(int swMatrixNo, int closed) = NULL;
 int (*core_readMemoryHook)(UINT32 address, UINT8 *buffer, int size) = NULL;
 UINT32 core_readMemoryBigEndianEnd = 0;
 
@@ -2444,7 +2460,10 @@ void core_setSw(int swNo, int value) {
 #endif
   set = ((value ? 0xff : 0) ^ coreGlobals.invSw[swNo/8]) & bit;
   was = core_setSwBits(swNo/8, bit, set); // atomic: called from the host and the emulation thread
-  if (core_swChangedHook && ((was ^ set) & bit)) core_swChangedHook(swNo);
+  if ((was ^ set) & bit) {
+    if (core_swChangedHook) core_swChangedHook(swNo);
+    if (core_swEdgeHook) core_swEdgeHook(swNo, value ? 1 : 0);
+  }
 }
 
 /*-------------------------
@@ -2494,13 +2513,19 @@ static struct {
   int nextSw, nextVal;
 } swlog;
 
+extern void time_fence_post(void);
+
 void core_setHostSw(int swNo, int value) {
   if (swlog.mode == SWLOG_RECORD) {
     const int slot = (atomic_increment(&swlog.head) - 1) & (SWLOG_QUEUE-1);
     atomic_exchange_int(&swlog.queue[slot], swNo*4 + (value ? 2 : 0) + 1);
   }
-  else if (swlog.mode == 0)
+  else if (swlog.mode == 0) {
+    const int before = core_getSw(swNo);
     core_setSw(swNo, value);
+    /* a host input change must wake an emulation thread parked at the time fence */
+    if (options.time_fence != 0.0 && ((before != 0) != (value != 0))) time_fence_post();
+  }
   /* playback: the log drives the switches */
 }
 
@@ -2678,7 +2703,7 @@ static int core_getSolLive(int solNo) {
         mask = 1<<(solNo - 33 + 4);
       return (coreGlobals.solenoids2 & mask) != 0;
     }
-    else if (core_gameData->gen & (GEN_SAM | GEN_SPIKE1 | GEN_SPIKE2 | GEN_SPOOKY | GEN_PROC | GEN_PB)) // SAM, SPIKE 1, Spike 2, Spooky, P-ROC, Pinball Brothers: fake GameOn solenoid for fast flips
+    else if (core_gameData->gen & (GEN_SAM | GEN_SPIKE1 | GEN_SPIKE2 | GEN_SPIKE3 | GEN_SPOOKY | GEN_PROC | GEN_PB)) // SAM, SPIKE 1, Spike 2, Spike 3, Spooky, P-ROC, Pinball Brothers: fake GameOn solenoid for fast flips
        return (coreGlobals.solenoids2 & 0x10) != 0;
     else if (core_gameData->gen & GEN_ALLWS) // Whitestar: aux board outputs (magnets, ...), like core_getAllSol
        return coreGlobals.nSolenoids && (options.usemodsol & (CORE_MODOUT_ENABLE_PHYSOUT_SOLENOIDS | CORE_MODOUT_ENABLE_MODSOL)) ? saturatedByte(coreGlobals.physicOutputState[CORE_MODOUT_SOL0 + solNo - 1].value) : ((coreGlobals.solenoids2 & (1<<(solNo - 33 + 4))) != 0);
@@ -2761,7 +2786,7 @@ static UINT64 core_getAllSolLive(void) {
       uFlip |= (uFlip & 0x40)<<1;
     sol |= (((UINT64)uFlip)<<28);
   }
-  else if (core_gameData->gen & (GEN_SAM | GEN_SPIKE1 | GEN_SPIKE2 | GEN_SPOOKY | GEN_PROC | GEN_PB)) // 33 SAM, SPIKE 1, Spike 2, Spooky, P-ROC, Pinball Brothers fake GameOn sol for fast flips
+  else if (core_gameData->gen & (GEN_SAM | GEN_SPIKE1 | GEN_SPIKE2 | GEN_SPIKE3 | GEN_SPOOKY | GEN_PROC | GEN_PB)) // 33 SAM, SPIKE 1, Spike 2, Spike 3, Spooky, P-ROC, Pinball Brothers fake GameOn sol for fast flips
      sol |= (((UINT64)(coreGlobals.solenoids2 & 0x10)) << 28);
   else if (core_gameData->gen & GEN_ALLWS) // 33..36 various aux board outputs
      sol |= ((UINT64)(coreGlobals.solenoids2 & 0x00f0)) << 28;
@@ -2832,8 +2857,8 @@ static void core_getAllPhysicSolsLive(float* const state)
     state[34] = uFlip & 0x40 ? 1.0f : 0.0f;
     state[35] = uFlip & 0x80 ? 1.0f : 0.0f;
   }
-  /*-- 33 [SAM, SPIKE 1, Spike 2, Spooky, P-ROC] fake GameOn solenoid for fast flips --*/
-  if (core_gameData->gen & (GEN_SAM | GEN_SPIKE1 | GEN_SPIKE2 | GEN_SPOOKY | GEN_PROC | GEN_PB))
+  /*-- 33 [SAM, SPIKE 1, Spike 2, Spike 3, Spooky, P-ROC, Pinball Brothers] fake GameOn solenoid for fast flips --*/
+  if (core_gameData->gen & (GEN_SAM | GEN_SPIKE1 | GEN_SPIKE2 | GEN_SPIKE3 | GEN_SPOOKY | GEN_PROC | GEN_PB))
     state[32] = coreGlobals.physicOutputState[CORE_MODOUT_SOL0 + 33 - 1].value;
   /*-- 33..36 Whitestar various aux board outputs --*/
   else if (core_gameData->gen & GEN_ALLWS)
@@ -4177,6 +4202,8 @@ static void core_integrate_pwm_outputs(const int startIndex, const int count)
    for (int i = 0; i < count; i++)
    {
       const unsigned int index = startIndex + i;
+      if (core_is_pwm_output_driver_value(index))
+         continue; // the driver owns this output's value; there are no flips to integrate
       core_tPhysicOutput* const output = &coreGlobals.physicOutputState[index];
       const unsigned int pos = output->flipBufferPos;
       const double onTime = output->onTime;

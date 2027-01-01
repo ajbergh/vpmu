@@ -6,6 +6,8 @@
 #    0003  the A32 decode table built without a copy of every matcher for each of its entries
 #    0004  x64: a hook told of each A32 block translated, Precompile (translates a block ahead of its first run,
 #          refusing a descriptor the build cannot make), DescriptorFormat, and translation timing and code-cache counts
+#    0005  the same x64 translate-ahead hooks for A64 (Spike 3's Cortex-A72): compile hook, Precompile,
+#          DescriptorFormat, translation timing and code-cache counts
 #  When the build is configured each one is checked on the checkout (git apply): one that is there
 #  is left alone, one that is not is applied, one that fits neither way stops the configure.
 # ---------------------------------------------------------------------------

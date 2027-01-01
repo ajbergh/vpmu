@@ -75,6 +75,16 @@ static void* _p_userData = nullptr;
 
 static char _aliasFromFile[50];
 
+
+static bool display_trace_enabled()
+{
+   static const bool enabled = [] {
+      const char* const v = getenv("SPIKE3_DISPLAY_TRACE");
+      return v && *v && v[0] != '0';
+   }();
+   return enabled;
+}
+
 static int _mechInit[MECH_MAXMECH];
 static PinmameMechInfo _mechInfo[MECH_MAXMECH];
 
@@ -560,6 +570,9 @@ static bool CopyXRGBToBGRA(UINT32* __restrict dst, const UINT32* __restrict src,
 
 static bool UpdatePinmameDisplayBitmap(PinmameDisplay* pDisplay, struct mame_bitmap* p_bitmap, const struct core_dispLayout* coreLayout)
 {
+	static std::atomic<unsigned> debug_calls{0};
+	const unsigned debug_call = debug_calls.fetch_add(1, std::memory_order_relaxed) + 1;
+	const bool debug_trace = display_trace_enabled() && (debug_call <= 5 || debug_call % 600 == 0);
 	UINT8* __restrict const dst = (UINT8*)pDisplay->pData;
 	bool diff = false;
 	const int height = pDisplay->layout.height; // layout->start
@@ -577,10 +590,33 @@ static bool UpdatePinmameDisplayBitmap(PinmameDisplay* pDisplay, struct mame_bit
 	   them) therefore need the value unpacked instead of looked up. */
 	const int direct = (Machine->drv->video_attributes & VIDEO_RGB_DIRECT) != 0;
 	const int depth = p_bitmap->depth;
+	if (debug_trace)
+		libpinmame_log_info("UpdateDisplay call=%u layout=%d %dx%d depth=%d bgra=%d direct=%d unchanged=%d frameId=%u",
+			debug_call, coreLayout ? int(coreLayout->index) : -1, width, height, depth, bgra ? 1 : 0, direct,
+			coreLayout && core_video_is_unchanged() ? 1 : 0, pDisplay->frameId);
 
 	/* The renderer drew the same picture as in its previous call (core_video_unchanged): pData still holds it */
-	if (coreLayout && core_video_is_unchanged())
+	if (coreLayout && core_video_is_unchanged()) {
+		if (debug_trace) libpinmame_log_info("UpdateDisplay call=%u unchanged early return (frameId=%u)", debug_call, pDisplay->frameId);
 		return false;
+	}
+
+	/* A layout with a direct source surface is already in host colour format, with its own row pitch: read it
+	   straight into the host buffer without going through PinMAME's screen bitmap */
+	if (coreLayout && coreLayout->videoFrameSource && (rotation == 0) && !IsPacked565Display(pDisplay->layout.type)) {
+		UINT32 stride = 0;
+		const UINT32* src = ((ptPinMAMEvideoSource)coreLayout->videoFrameSource)(coreLayout, &stride);
+		if (src && stride >= (UINT32)width * 4) {
+			bool changed = false;
+			for (int y = 0; y < height; y++) {
+				const UINT32* const srow = (const UINT32*)((const UINT8*)src + (size_t)y * stride);
+				changed = bgra ? CopyXRGBToBGRA((UINT32*)dst + (size_t)y * width, srow, width, changed)
+				               : CopyXRGBToRGB888(dst + (size_t)y * width * 3, srow, width, changed);
+			}
+			if (debug_trace) libpinmame_log_info("UpdateDisplay call=%u source-surface changed=%d frameId=%u", debug_call, changed ? 1 : 0, pDisplay->frameId);
+			return changed;
+		}
+	}
 
 	/* A layout with a frame function hands its picture over in 32-bit colour, as its source has it, rather than as it is
 	   drawn into PinMAME's screen (which may be palette based at 15 bits, e.g. Stern SPIKE 1's colour displays) */
@@ -600,6 +636,7 @@ static bool UpdatePinmameDisplayBitmap(PinmameDisplay* pDisplay, struct mame_bit
 			const UINT32* const src = (const UINT32*)p_bitmap->line[top + y] + left;
 			changed = bgra ? CopyXRGBToBGRA((UINT32*)dst + (size_t)y * width, src, width, changed) : CopyXRGBToRGB888(dst + (size_t)y * width * 3, src, width, changed);
 		}
+		if (debug_trace) libpinmame_log_info("UpdateDisplay call=%u bitmap32 changed=%d frameId=%u", debug_call, changed ? 1 : 0, pDisplay->frameId);
 		return changed;
 	}
 
@@ -717,6 +754,7 @@ static bool UpdatePinmameDisplayBitmap(PinmameDisplay* pDisplay, struct mame_bit
 		}
 	}*/
 
+	if (debug_trace) libpinmame_log_info("UpdateDisplay call=%u generic changed=%d frameId=%u", debug_call, diff ? 1 : 0, pDisplay->frameId);
 	return diff;
 }
 
@@ -1264,6 +1302,29 @@ static int StartGame(const int gameNum)
  * PinmameGetGame
  ******************************************************/
 
+#if HAS_SPIKE3
+extern "C" void construct_spike3(struct InternalMachineDriver *);
+extern "C" void s3_images(const char *directory);
+extern "C" int spike3_available(const char *name);
+#endif
+
+PINMAMEAPI void PinmameSetSpike3Images(const char *directory)
+{
+#if HAS_SPIKE3
+	if (!_isRunning) s3_images(directory);
+#else
+	(void)directory;
+#endif
+}
+
+static bool gameInstalled(int index)
+{
+#if HAS_SPIKE3
+	if (drivers[index]->drv == construct_spike3) return spike3_available(drivers[index]->name) != 0;
+#endif
+	return RomsetMissing(index) == 0;
+}
+
 PINMAMEAPI PINMAME_STATUS PinmameGetGame(const char* const p_name, PinmameGameCallback callback, void* const p_userData)
 {
 	if (!_p_Config)
@@ -1284,7 +1345,7 @@ PINMAMEAPI PINMAME_STATUS PinmameGetGame(const char* const p_name, PinmameGameCa
 	game.year = drivers[gameNum]->year;
 	game.manufacturer = drivers[gameNum]->manufacturer;
 	game.flags = drivers[gameNum]->flags;
-	game.found = RomsetMissing(gameNum) == 0;
+	game.found = gameInstalled(gameNum);
 
 	if (callback)
 		(*callback)(&game, p_userData);
@@ -1336,7 +1397,7 @@ PINMAMEAPI PINMAME_STATUS PinmameGetGames(PinmameGameCallback callback, void* co
 		game.year = drivers[gameNum]->year;
 		game.manufacturer = drivers[gameNum]->manufacturer;
 		game.flags = drivers[gameNum]->flags;
-		game.found = RomsetMissing(gameNum) == 0;
+		game.found = gameInstalled(gameNum);
 
 		if (callback)
 			(*callback)(&game, p_userData);
@@ -1500,6 +1561,10 @@ PINMAMEAPI int PinmameIsGameRomsetAvailable(const char* const p_name)
 
 	const struct GameDriver* const gamedrv = drivers[gameNum];
 
+#if HAS_SPIKE3
+	if (gamedrv->drv == construct_spike3) return spike3_available(gamedrv->name);
+#endif
+
 	if (!mame_faccess(gamedrv->name, FILETYPE_ROM))
 	{
 		/* if the game is a clone, check for parent */
@@ -1542,6 +1607,8 @@ PINMAMEAPI void PinmameSetConfig(const PinmameConfig* const p_config)
 	throttle = 1;
 	autoframeskip = 0;
 	allow_sleep = 1;
+	g_low_latency_throttle = 1;
+	time_fence_default_fine = 1;
 }
 
 /******************************************************
@@ -2487,9 +2554,10 @@ static bool SubmitWrite(const PinMAMEWriteMemoryOp* const ops, const uint32_t co
 	std::unique_lock<std::mutex> lock(g_writeMutex);
 	g_writeQueue.push_back(&w);
 
-	/* The emulator may be parked at the time fence, which only this caller's thread advances:
+	/* The emulator may be parked at the external time fence, which only this caller's thread advances:
 	   wake it so it applies the write there instead of waiting for a fence that cannot come. */
-	time_fence_post();
+	if (options.time_fence != 0.0)
+		time_fence_post();
 
 	/* Bounded, so a stalled or paused emulator cannot hang the caller. */
 	if (g_writeCv.wait_for(lock, std::chrono::milliseconds(250), [&w] { return w.done; }))
@@ -2866,8 +2934,8 @@ static void SetupMsgApiGameStates()
       {
          // 33, SAM, SPIKE 1, Spike 2: fake GameOn solenoid for fast flip (SPIKE 1, Spike 2: the flippers' reflexes, their rules, on on the node boards)
          // Note: core_getSol returns it replicated 4 times for 33..36 while core_getAllSol only returns it as 33 (34..36 are unused)
-         if (core_gameData->gen & (GEN_SAM | GEN_SPIKE1 | GEN_SPIKE2 | GEN_SPOOKY | GEN_PROC | GEN_PB))
-            addPhysSol(fmtString("%s Fake GameOn", (core_gameData->gen & GEN_SAM) ? "SAM" : (core_gameData->gen & GEN_SPIKE1) ? "SPIKE 1" : (core_gameData->gen & GEN_SPOOKY) ? "Spooky" : (core_gameData->gen & GEN_PROC) ? "P-ROC" : (core_gameData->gen & GEN_PB) ? "Pinball Brothers" : "Spike 2"), nullptr, nullptr, 33, GetSolenoid2State, GetSolenoid2VPMState, 0x00000010, 32);
+         if (core_gameData->gen & (GEN_SAM | GEN_SPIKE1 | GEN_SPIKE2 | GEN_SPIKE3 | GEN_SPOOKY | GEN_PROC | GEN_PB))
+            addPhysSol(fmtString("%s Fake GameOn", (core_gameData->gen & GEN_SAM) ? "SAM" : (core_gameData->gen & GEN_SPIKE1) ? "SPIKE 1" : (core_gameData->gen & GEN_SPOOKY) ? "Spooky" : (core_gameData->gen & GEN_PROC) ? "P-ROC" : (core_gameData->gen & GEN_PB) ? "Pinball Brothers" : (core_gameData->gen & GEN_SPIKE3) ? "Spike 3" : "Spike 2"), nullptr, nullptr, 33, GetSolenoid2State, GetSolenoid2VPMState, 0x00000010, 32);
          // 33..36: Whitestar various extension boards (stored in 0x00F0 of solenoids2, which is upper flipper for other hardwares)
          else if (core_gameData->gen & GEN_ALLWS)
          {
@@ -3375,6 +3443,31 @@ static DisplayFrame GetDisplayFrame(void* callContext)
    auto layout = static_cast<const core_tLCDLayout*>(callContext);
    if ((layout->type & CORE_SEGMASK) == CORE_VIDEO) {
       const PinmameDisplay* pDisplay = _displays[layout->index];
+      static std::atomic<unsigned> debug_calls{0};
+      const unsigned call = debug_calls.fetch_add(1, std::memory_order_relaxed) + 1;
+      if (display_trace_enabled() && (call <= 5 || call % 600 == 0)) {
+         const unsigned width = pDisplay->layout.width;
+         const unsigned height = pDisplay->layout.height;
+         const unsigned depth = pDisplay->layout.depth;
+         const unsigned bytes = width * height * (depth / 8);
+         const UINT8* const data = static_cast<const UINT8*>(pDisplay->pData);
+         unsigned nonzero = 0;
+         unsigned checksum = 2166136261u;
+         for (unsigned i = 0; i < bytes; i++) {
+            const UINT8 b = data ? data[i] : 0;
+            nonzero += b != 0;
+            checksum = (checksum ^ b) * 16777619u;
+         }
+         libpinmame_log_info("VPMU display source id=%d: %ux%u depth=%u frameId=%u bytes=%u nonzero=%u checksum=%08x data=%p",
+            int(layout->index), width, height, depth, pDisplay->frameId, bytes, nonzero, checksum, (const void*)data);
+         if (const char* const dump = getenv("VPMU_DISPLAY_DUMP"); dump && *dump) {
+            if (FILE* f = fopen(dump, "wb")) {
+               if (data && bytes) fwrite(data, 1, bytes, f);
+               fclose(f);
+               libpinmame_log_info("VPMU display source dump=%s bytes=%u", dump, bytes);
+            }
+         }
+      }
       return { pDisplay->frameId, pDisplay->pData };
    }
    else {
@@ -3442,6 +3535,8 @@ static void SetupMsgApiVideoDisplays()
             : IsBGRADisplay(layout->type) ? CTLPI_DISPLAY_FORMAT_SBGRA8888
             : CTLPI_DISPLAY_FORMAT_SRGB888;
          def.srcId.GetRenderFrame = &GetDisplayFrame;
+         if (display_trace_enabled())
+            libpinmame_log_info("VPMU display source registered: id=%d %ux%u format=%d", int(def.srcId.id.resId), def.srcId.width, def.srcId.height, int(def.srcId.frameFormat));
          if ((layout->type & CORE_SEGMASK) != CORE_VIDEO)
          {
             def.srcId.identifyFormat = ((core_gameData->gen & (GEN_SAM | GEN_SPA | GEN_ALVG_DMD2 | GEN_PINHECK | GEN_SPIKE1)) || (strncasecmp(Machine->gamedrv->name, "smb", 3) == 0) || (strncasecmp(Machine->gamedrv->name, "cueball", 7) == 0)) ? CTLPI_DISPLAY_ID_FORMAT_BITPLANE4 : CTLPI_DISPLAY_ID_FORMAT_BITPLANE2; // pinHeck: the raw DMD's 16 levels

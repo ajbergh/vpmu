@@ -30,6 +30,23 @@ namespace lpview {
 
 cabinet cabinet_for(const std::string &set)
 {
+	// SPIKE 3 uses the cabinet numbers in wpc/spike3.c. Match the registered
+	// sets directly so new versions inherit both flipper and service keys.
+	static const char *const spike3_sets[] = {
+#define S3_SET(id, ...) #id,
+#include "../spike3/spike3_sets.inc"
+#undef S3_SET
+	};
+	for (const char *id : spike3_sets) {
+		if (_stricmp(set.c_str(), id) != 0) continue;
+		cabinet cab;
+		cab.coin = 96; cab.start = 93; cab.launch = 90;
+		cab.tilt = 101; cab.slam = 104; cab.door = 1024;
+		cab.ll = 9; cab.lr = 10; cab.ul = 13; cab.ur = 14;
+		cab.service = 1009;
+		cab.known = true;
+		return cab;
+	}
 	// spike2.vbs's spike2Cabinet, title by title (keep the two alike). Select is 1009 where the CPU
 	// board's inputs are 1001 on (the interlock past 1000), as spike2.c numbers them, else 109
 	struct row { const char *title; int coin, start, launch, tilt, slam, door, ll, lr, ul, ur; };

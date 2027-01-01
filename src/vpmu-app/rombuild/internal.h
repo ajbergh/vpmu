@@ -13,6 +13,8 @@
 namespace rombuild
 {
 
+bool spike3_tools_config(const fs::path& file, fs::path& python, fs::path& tools, std::string& why);
+
 inline uint32_t U32(const Bytes& d, size_t o) { return d[o] | d[o + 1] << 8 | d[o + 2] << 16 | static_cast<uint32_t>(d[o + 3]) << 24; }
 inline uint16_t U16(const Bytes& d, size_t o) { return static_cast<uint16_t>(d[o] | d[o + 1] << 8); }
 

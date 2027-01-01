@@ -57,6 +57,14 @@ such a binary on must pass on these notices with it.
   notices in the `.LICENSE.txt` of its name. The build downloads their sources. The library itself compiles in, to draw and play an
   American Pinball game's display, stb_image (`ext/stb`; FunHouse 2.0's pictures too) and stb_truetype (`ext/imgui`), stb_vorbis and miniaudio
   (`ext/miniaudio`), each public domain or MIT, and JSON for Modern C++ (`ext/nlohmann`; MIT). Their licences are below.
+- **Bundled Spike 3 extraction tools**: the Windows package includes Python 3.14.11
+  (python.org's embeddable build, PSF licence, in `spike3-tools/python`), `cryptography`
+  50.0.0 with its `cffi` and `pycparser` dependencies and OpenSSL libraries (in
+  `spike3-tools/python/Lib/site-packages`; licences beside them), and the
+  `spk-extract` scripts from this project's Kiki tooling (`spike3-tools/spk-extract`).
+  The app uses them only to decrypt and extract the user's own Spike 3 SD card into a
+  ROM set; the extraction key is passed to the extractor over standard input and is
+  not stored.
 - **What the ROM builder downloads**: when a game needs them, the VPMU app fetches Unity's player from Unity, Python
   2.7.18 and the packages a game imports from python.org, PyPI and libsdl-org (for Galactic Tank Force on Windows,
   python.org's embeddable Python 3.14.11, with PyYAML and oscpy from PyPI; on Linux, VPMU's own builds of Python

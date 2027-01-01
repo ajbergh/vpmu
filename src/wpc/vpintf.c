@@ -359,7 +359,7 @@ int vp_getMech(int mechNo) {
   extern int g_fHandleMechanics;
   /* the systems whose own boards run the game's motors, magnets and servos, whatever HandleMechanics says. Not
      GEN_WPC95, which three Chicago Gaming remakes have too: PinMAME simulates its mechs, if HandleMechanics is on */
-  const UINT64 boards = GEN_SPIKE1 | GEN_SPIKE2 | GEN_CGC | GEN_SPOOKY | GEN_PROC | GEN_PB | GEN_FAST;
+  const UINT64 boards = GEN_SPIKE1 | GEN_SPIKE2 | GEN_SPIKE3 | GEN_CGC | GEN_SPOOKY | GEN_PROC | GEN_PB | GEN_FAST;
   /* HandleMechanics = 0: the table's own mechs (Controller.Mech). On those systems a mech the table has not set up
      itself is still the board's: many tables carry the line from a WPC or SAM script, and would read 0 for good, or
      from mech 6 on past the end of the table's mechs */
