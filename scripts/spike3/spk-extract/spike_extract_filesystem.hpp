@@ -165,6 +165,8 @@ struct RawImageOptions {
    std::filesystem::path raw_cache;
    std::string image_member;
    std::filesystem::path temp_dir;
+   std::function<void(const std::string&)> log;
+   std::function<void(const std::string&, double)> progress;
 };
 
 Result open_raw_image(const std::filesystem::path& input, const RawImageOptions& options,

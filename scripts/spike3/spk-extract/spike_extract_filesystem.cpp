@@ -133,7 +133,8 @@ public:
       return nullptr;
    }
 
-   void decompress(const ZipMember& member, const std::filesystem::path& target)
+   void decompress(const ZipMember& member, const std::filesystem::path& target,
+                   const std::function<void(std::uint64_t, std::uint64_t)>& progress = {})
    {
       const auto local = _reader.pread(member.local_offset, 30);
       if (local.size() < 30 || le32(local.data()) != 0x04034b50)
@@ -169,6 +170,7 @@ public:
             out.write(reinterpret_cast<const char*>(chunk.data()), static_cast<std::streamsize>(chunk.size()));
             at += n;
             done += n;
+            if (progress) progress(done, total);
          }
       } else if (member.method == 8) {
          z_stream zs{};
@@ -202,6 +204,7 @@ public:
             if (got) {
                out.write(reinterpret_cast<const char*>(outbuf.data()), static_cast<std::streamsize>(got));
                done += got;
+               if (progress) progress(done, total);
             }
             if (status == Z_OK && zs.avail_in == 0 && compressed_at >= member.compressed &&
                 zs.avail_out != 0) {
@@ -468,7 +471,17 @@ Result open_raw_image(const std::filesystem::path& input, const RawImageOptions&
       }
       const auto partial = target.string() + ".partial";
       try {
-         zf.decompress(*info, partial);
+         if (options.log)
+            options.log("decompressing " + member + " -> " + u8s(partial) + " (" +
+                        std::to_string(double(info->uncompressed) / 1e9) + " GB, one-time)");
+         auto report = [&](std::uint64_t done, std::uint64_t total) {
+            if (!options.progress) return;
+            options.progress("Opening SPIKE 3 card: unpacking its image (" +
+                             std::to_string(double(done) / 1e9) + " / " +
+                             std::to_string(double(total) / 1e9) + " GB)",
+                             total ? double(done) / double(total) : -1.0);
+         };
+         zf.decompress(*info, partial, report);
          std::error_code ec;
          std::filesystem::remove(manifest, ec);
          std::filesystem::rename(partial, target, ec);

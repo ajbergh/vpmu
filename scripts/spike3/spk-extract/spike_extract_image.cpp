@@ -41,6 +41,12 @@ std::string lower(std::string s)
    return s;
 }
 
+void emit_log(const ExtractRequest& request, const std::string& line)
+{
+   if (request.log) request.log(line);
+   else std::cout << line << "\n";
+}
+
 std::string path_slash(const std::filesystem::path& p)
 {
    std::string s = u8s_generic(p);
@@ -412,33 +418,64 @@ void walk_ext(fs::Ext& ext, std::uint32_t ino, const std::string& prefix,
    }
 }
 
+struct DumpEntry
+{
+   std::string path;
+   std::uint32_t inode = 0;
+   char kind = 'f';
+   std::uint64_t size = 0;
+};
+
 DumpStats dump_ext(fs::Ext& ext, std::uint32_t ino, const std::filesystem::path& dest,
-                   const std::set<std::string>& skip = {}, const std::string& root = "")
+                   const std::set<std::string>& skip = {}, const std::string& root = "",
+                   const std::function<void(std::uint64_t, std::uint64_t, std::uint64_t, std::uint64_t)>& progress = {})
 {
    DumpStats stats;
+   std::vector<DumpEntry> entries;
+   std::uint64_t total_bytes = 0, total_files = 0;
    walk_ext(ext, ino, "", [&](const std::string& path, std::uint32_t child, char kind) {
       std::string rel = path;
       if (!rel.empty() && rel[0] == '/') rel.erase(0, 1);
       const auto slash = rel.find('/');
       if (!skip.empty() && slash != std::string::npos && skip.count(rel.substr(0, slash))) return;
       if (!skip.empty() && slash == std::string::npos && skip.count(rel)) return;
-      const auto target = join_guest_path(dest, rel);
-      if (kind == 'd') {
-         std::filesystem::create_directories(target);
-      } else if (kind == 'l') {
-         std::error_code ec;
-         if (!std::filesystem::exists(std::filesystem::symlink_status(target, ec)))
-            create_symlink_or_materialize(ext, ext.readlink(child), target, root + path, dest, root);
-      } else {
-         std::filesystem::create_directories(target.parent_path());
-         ext.read_to(child, target);
+      DumpEntry entry;
+      entry.path = path;
+      entry.inode = child;
+      entry.kind = kind;
+      if (kind == 'f') {
          const auto [mode, size] = ext.stat(child);
          (void)mode;
-         stats.files++;
-         stats.bytes += size;
+         entry.size = size;
+         total_bytes += size;
+         ++total_files;
       }
+      entries.push_back(std::move(entry));
    });
+   std::uint64_t done_bytes = 0, done_files = 0;
+   for (const auto& entry : entries) {
+      std::string rel = entry.path;
+      if (!rel.empty() && rel[0] == '/') rel.erase(0, 1);
+      const auto target = join_guest_path(dest, rel);
+      if (entry.kind == 'd') {
+         std::filesystem::create_directories(target);
+      } else if (entry.kind == 'l') {
+         std::error_code ec;
+         if (!std::filesystem::exists(std::filesystem::symlink_status(target, ec)))
+            create_symlink_or_materialize(ext, ext.readlink(entry.inode), target, root + entry.path, dest, root);
+      } else {
+         std::filesystem::create_directories(target.parent_path());
+         ext.read_to(entry.inode, target);
+         stats.files++;
+         stats.bytes += entry.size;
+         done_bytes += entry.size;
+         ++done_files;
+         if (progress)
+            progress(done_bytes, total_bytes, done_files, total_files);
+      }
+   }
    finalize_pending_links();
+   if (progress) progress(total_bytes, total_bytes, total_files, total_files);
    return stats;
 }
 
@@ -1200,6 +1237,8 @@ Result extract_kiki_spike3(const ExtractRequest& request)
             options.raw_cache = request.raw_cache;
             options.image_member = request.image_member;
             options.temp_dir = request.destination.parent_path();
+            options.log = request.log;
+            options.progress = request.progress;
             if (!fs::open_raw_image(request.image, options, raw))
                throw std::runtime_error("cannot open card archive");
             return raw.path;
@@ -1230,14 +1269,26 @@ Result extract_kiki_spike3(const ExtractRequest& request)
       if (!rootfs) throw std::runtime_error("no rootfs partition (with /etc/init.d) found — wrong key, or not a Spike 3 card");
       if (!gamefs) throw std::runtime_error("no game-data partition (with /spk/index) found");
       const std::string title = fs::game_dir(*gamefs);
-      std::cout << "rootfs  p" << root_num << " -> " << u8s(dest) << "\n";
-      const auto root_stats = dump_ext(*rootfs, 2, dest, {"lost+found"});
-      std::cout << "          " << root_stats.files << " files " << (root_stats.bytes / 1e6) << " MB\n";
+      emit_log(request, "rootfs  p" + std::to_string(root_num) + " -> " + u8s(dest));
+      auto report_progress = [&request](const std::string& stage, double f) {
+         if (request.progress) request.progress(stage, f);
+      };
+      const auto root_stats = dump_ext(*rootfs, 2, dest, {"lost+found"}, "",
+         [&](std::uint64_t done, std::uint64_t total, std::uint64_t, std::uint64_t) {
+            report_progress("Extracting SPIKE 3 root filesystem", total ? double(done) / double(total) : -1.0);
+         });
+      emit_log(request, "          " + std::to_string(root_stats.files) + " files " +
+               std::to_string(root_stats.bytes / 1e6) + " MB");
       const auto games = dest / "games";
-      std::cout << "games   p" << game_num << " -> " << u8s(games) << "\n";
-      const auto game_stats = dump_ext(*gamefs, 2, games, {"lost+found"});
-      std::cout << "          " << game_stats.files << " files " << (game_stats.bytes / 1e6) << " MB\n";
-      std::cout << "materializing mutable state: data, connectivity, tmp, var/tmp\n";
+      emit_log(request, "games   p" + std::to_string(game_num) + " -> " + u8s(games));
+      const auto game_stats = dump_ext(*gamefs, 2, games, {"lost+found"}, "",
+         [&](std::uint64_t done, std::uint64_t total, std::uint64_t, std::uint64_t) {
+            report_progress("Extracting SPIKE 3 game data", total ? double(done) / double(total) : -1.0);
+         });
+      emit_log(request, "          " + std::to_string(game_stats.files) + " files " +
+               std::to_string(game_stats.bytes / 1e6) + " MB");
+      emit_log(request, "materializing mutable state: data, connectivity, tmp, var/tmp");
+      report_progress("Materializing SPIKE 3 state", -1.0);
       materialize_state(dest);
       for (const auto& d : {"games", "connectivity", "data", "etc/init.d"})
          std::filesystem::create_directories(join_guest_path(dest, d));
@@ -1252,14 +1303,14 @@ Result extract_kiki_spike3(const ExtractRequest& request)
             missing.push_back(r);
          }
       }
-      std::cout << "total: " << (root_stats.files + game_stats.files) << " files, "
-                << ((root_stats.bytes + game_stats.bytes) / 1e9) << " GB -> " << u8s(dest) << "\n";
+      emit_log(request, "total: " + std::to_string(root_stats.files + game_stats.files) + " files, " +
+               std::to_string((root_stats.bytes + game_stats.bytes) / 1e9) + " GB -> " + u8s(dest));
       if (!missing.empty()) {
          std::string list;
          for (const auto& m : missing) list += (list.empty() ? "" : ", ") + m;
          throw std::runtime_error("incomplete Kiki root, missing: " + list);
       }
-      std::cout << "game_dir=" << title << " platform=spike3\n";
+      emit_log(request, "game_dir=" + title + " platform=spike3");
       return Result::success();
    } catch (const std::exception& e) {
       return Result::failure(e.what());
@@ -1311,16 +1362,25 @@ Result extract_kiki_spike2(const ExtractRequest& request)
       if (!gamefs) throw std::runtime_error("no game-data partition found");
       if (!bootfs) throw std::runtime_error("no FAT boot partition (with zImage) found");
       const std::string title = fs::game_dir(*gamefs);
-      std::cout << "rootfs  p" << root_num << " -> " << u8s(dest) << "\n";
-      const auto rs = dump_ext(*rootfs, 2, dest, {"lost+found"});
-      std::cout << "          " << rs.files << " files " << (rs.bytes / 1e6) << " MB\n";
-      std::cout << "games   p" << game_num << " -> " << u8s(dest / "games") << "\n";
-      const auto gs = dump_ext(*gamefs, 2, dest / "games", {"lost+found"});
-      std::cout << "          " << gs.files << " files " << (gs.bytes / 1e6) << " MB\n";
+      emit_log(request, "rootfs  p" + std::to_string(root_num) + " -> " + u8s(dest));
+      auto report_progress = [&request](const std::string& stage, double f) {
+         if (request.progress) request.progress(stage, f);
+      };
+      const auto rs = dump_ext(*rootfs, 2, dest, {"lost+found"}, "",
+         [&](std::uint64_t done, std::uint64_t total, std::uint64_t, std::uint64_t) {
+            report_progress("Extracting SPIKE 2 root filesystem", total ? double(done) / double(total) : -1.0);
+         });
+      emit_log(request, "          " + std::to_string(rs.files) + " files " + std::to_string(rs.bytes / 1e6) + " MB");
+      emit_log(request, "games   p" + std::to_string(game_num) + " -> " + u8s(dest / "games"));
+      const auto gs = dump_ext(*gamefs, 2, dest / "games", {"lost+found"}, "",
+         [&](std::uint64_t done, std::uint64_t total, std::uint64_t, std::uint64_t) {
+            report_progress("Extracting SPIKE 2 game data", total ? double(done) / double(total) : -1.0);
+         });
+      emit_log(request, "          " + std::to_string(gs.files) + " files " + std::to_string(gs.bytes / 1e6) + " MB");
       const auto boot = dest / "mnt" / "boot";
-      std::cout << "boot    p" << boot_num << " -> " << u8s(boot) << "\n";
+      emit_log(request, "boot    p" + std::to_string(boot_num) + " -> " + u8s(boot));
       const auto bs = dump_fat(*bootfs, boot, {{"zimage", "zImage"}});
-      std::cout << "          " << bs.files << " files " << (bs.bytes / 1e6) << " MB\n";
+      emit_log(request, "          " + std::to_string(bs.files) + " files " + std::to_string(bs.bytes / 1e6) + " MB");
       materialize_state(dest);
       for (const auto& d : {"games", "connectivity", "data"})
          std::filesystem::create_directories(join_guest_path(dest, d));
@@ -1333,14 +1393,14 @@ Result extract_kiki_spike2(const ExtractRequest& request)
             if (!std::filesystem::exists(join_guest_path(dest, r))) missing.push_back(r);
          } catch (...) { missing.push_back(r); }
       }
-      std::cout << "total: " << (rs.files + gs.files + bs.files) << " files, "
-                << ((rs.bytes + gs.bytes + bs.bytes) / 1e9) << " GB -> " << u8s(dest) << "\n";
+      emit_log(request, "total: " + std::to_string(rs.files + gs.files + bs.files) + " files, " +
+               std::to_string((rs.bytes + gs.bytes + bs.bytes) / 1e9) + " GB -> " + u8s(dest));
       if (!missing.empty()) {
          std::string list;
          for (const auto& m : missing) list += (list.empty() ? "" : ", ") + m;
          throw std::runtime_error("incomplete Kiki root, missing: " + list);
       }
-      std::cout << "game_dir=" << title << " platform=spike2\n";
+      emit_log(request, "game_dir=" + title + " platform=spike2");
       return Result::success();
    } catch (const std::exception& e) {
       return Result::failure(e.what());

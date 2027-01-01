@@ -2299,6 +2299,8 @@ std::string Builder::open_spike3(const fs::path& input, const std::string& card,
          request.image = input;
          request.destination = dest;
          request.key_bytes = bytes;
+         request.log = [this](const std::string& line) { say(line); };
+         request.progress = [this](const std::string& what, double fraction) { stage(what, fraction); };
          stage("Opening SPIKE 3 card and extracting game", -1);
          const auto extracted = spike3::extract::image::extract_kiki_spike3(request);
          check();

@@ -9,6 +9,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -54,6 +55,8 @@ struct ExtractRequest {
    std::filesystem::path key_file;
    std::vector<std::uint8_t> key_bytes;
    std::string image_member;
+   std::function<void(const std::string&)> log;
+   std::function<void(const std::string&, double)> progress;
 };
 
 struct RootInspection {
