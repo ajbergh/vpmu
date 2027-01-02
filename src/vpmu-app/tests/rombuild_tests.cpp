@@ -38,6 +38,8 @@
 #include "rombuild/sets.h"
 #include "rombuild/source.h"
 #include "rombuild_fixtures.h"
+#include "spike_extract_filesystem.hpp"
+#include "spike_extract_direct.hpp"
 
 #include <algorithm>
 #include <cstdio>
@@ -62,6 +64,10 @@
 #include "rombuild/internal.h"
 
 using rombuild::Bytes;
+
+Bytes ext2_image(const std::vector<std::string>& folders, const std::vector<std::pair<std::string, Bytes>>& files,
+   int blocks_total, int& used, size_t gap_after = 0,
+   const std::vector<std::pair<std::string, std::string>>& links = {});
 
 namespace
 {
@@ -3223,6 +3229,97 @@ void test_spike3(const fs::path& dir)
    const auto card = dir / "ac_dc_remastered-0_87_0_spike3.Release.64G.sdcard-secure.raw.zip";
    std::ofstream(card) << "card";
    check(rombuild::Builder::find_software(root) == std::vector<fs::path>{ game }, "SPIKE 3 root discovery");
+
+   const auto set_size32 = [](Bytes& bytes, size_t at, uint32_t value) {
+      for (size_t i = 0; i < 4; ++i) bytes[at + i] = static_cast<uint8_t>(value >> (8 * i));
+   };
+   const auto open_raw = [&dir](const fs::path& zip, const std::string& cache_name) {
+      spike3::extract::fs::RawImageOptions options;
+      options.raw_cache = dir / cache_name;
+      spike3::extract::fs::RawImage image;
+      return spike3::extract::fs::open_raw_image(zip, options, image);
+   };
+   const std::string member_name = "card.raw";
+   const Bytes image_bytes = noise(4096, 0x5303);
+   Bytes valid_deflate = unbase64(fixture_deflate_zip);
+   std::copy(member_name.begin(), member_name.end(), valid_deflate.begin() + 30);
+   for (size_t i = 30 + member_name.size(); i + 46 <= valid_deflate.size(); ++i) {
+      if (valid_deflate[i] == 0x50 && valid_deflate[i + 1] == 0x4b &&
+          valid_deflate[i + 2] == 0x01 && valid_deflate[i + 3] == 0x02) {
+         std::copy(member_name.begin(), member_name.end(), valid_deflate.begin() + i + 46);
+         break;
+      }
+   }
+   const auto valid_deflate_zip = dir / "valid-deflate.zip";
+   save(valid_deflate_zip, valid_deflate);
+   const auto valid_cache = dir / "valid-deflate.raw";
+   {
+      spike3::extract::fs::RawImageOptions options;
+      options.raw_cache = valid_cache;
+      spike3::extract::fs::RawImage image;
+      const auto result = spike3::extract::fs::open_raw_image(valid_deflate_zip, options, image);
+      check(result && load(valid_cache) == card_image(), "SPIKE 3 reads a valid Deflate zip member");
+   }
+
+   auto bad_crc = stored_zip(member_name, image_bytes);
+   bad_crc[30 + member_name.size() + 123] ^= 0x40;
+   const auto bad_crc_zip = dir / "bad-crc.zip";
+   save(bad_crc_zip, bad_crc);
+   const auto crc_result = open_raw(bad_crc_zip, "bad-crc.raw");
+   check(!crc_result && crc_result.message.find("CRC mismatch") != std::string::npos &&
+      !fs::exists(dir / "bad-crc.raw"), "SPIKE 3 rejects a corrupt zip member CRC");
+
+   auto bad_size = stored_zip(member_name, image_bytes);
+   const size_t central = 30 + member_name.size() + image_bytes.size();
+   set_size32(bad_size, 18, static_cast<uint32_t>(image_bytes.size() - 1));
+   set_size32(bad_size, central + 20, static_cast<uint32_t>(image_bytes.size() - 1));
+   const auto bad_size_zip = dir / "bad-size.zip";
+   save(bad_size_zip, bad_size);
+   const auto size_result = open_raw(bad_size_zip, "bad-size.raw");
+   check(!size_result && size_result.message.find("size") != std::string::npos &&
+      !fs::exists(dir / "bad-size.raw"), "SPIKE 3 rejects inconsistent zip member sizes");
+
+   int root_used = 0, game_used = 0;
+   const auto root_image = dir / "direct-root.ext4";
+   const auto game_image = dir / "direct-game.ext4";
+   save(root_image, ext2_image(
+      {"games/", "lib/"},
+      {{"lib/ld-linux-aarch64.so.1", Bytes(16, 'l')}},
+      256, root_used, 0,
+      {{"games/game", "fallout/game"}, {"games/spike3", "fallout/spike3"}}));
+   save(game_image, ext2_image(
+      {"fallout/", "fallout/spike3/"},
+      {{"fallout/game", Bytes(32, 'g')}, {"fallout/spike3/menu", Bytes(8, 'm')}},
+      256, game_used));
+   const auto rootfs = std::make_shared<spike3::extract::fs::Ext>(
+      std::make_shared<spike3::extract::fs::FileReader>(root_image), 0);
+   const auto gamefs = std::make_shared<spike3::extract::fs::Ext>(
+      std::make_shared<spike3::extract::fs::FileReader>(game_image), 0);
+   const auto direct_zip = dir / "direct-set.zip";
+   spike3::extract::Result direct_summary;
+   const auto direct_result = spike3::extract::image::build_kiki_spike3_zip(
+      rootfs, gamefs, direct_zip, direct_summary, {});
+   const Bytes direct_bytes = load(direct_zip);
+   const auto direct_names = [&] {
+      std::set<std::string> names;
+      if (direct_bytes.size() < 22) return names;
+      const size_t eocd = direct_bytes.size() - 22;
+      const size_t count = get16(direct_bytes, eocd + 10);
+      size_t at = get32(direct_bytes, eocd + 16);
+      for (size_t i = 0; i < count && at + 46 <= direct_bytes.size(); ++i) {
+         const size_t name_length = get16(direct_bytes, at + 28);
+         const size_t extra_length = get16(direct_bytes, at + 30);
+         const size_t comment_length = get16(direct_bytes, at + 32);
+         names.emplace(reinterpret_cast<const char*>(direct_bytes.data() + at + 46), name_length);
+         at += 46 + name_length + extra_length + comment_length;
+      }
+      return names;
+   }();
+   check(direct_result && direct_summary.game_folder == "fallout" &&
+      direct_names.count("games/fallout/game") && direct_names.count("games/game") &&
+      direct_names.count("games/spike3/menu"),
+      "SPIKE 3 direct ZIP preserves rootfs /games overlay aliases");
+
    auto rejects = [&](const std::vector<fs::path>& inputs, const std::string& reason) {
       rombuild::Builder b;
       try { b.build(inputs, dir / "out3"); }
@@ -3244,7 +3341,7 @@ void put_at32(Bytes& b, size_t o, uint32_t v) { for (int i = 0; i < 4; i++) b[o 
 // directories (a block each), files in direct blocks and one indirect block. `folders` end in '/', parents first.
 // `used`: the blocks it uses, all at its start. `gap_after`: a file of more blocks lies in two runs, a block apart
 Bytes ext2_image(const std::vector<std::string>& folders, const std::vector<std::pair<std::string, Bytes>>& files, int blocks_total, int& used,
-   size_t gap_after = 0)
+   size_t gap_after, const std::vector<std::pair<std::string, std::string>>& links)
 {
    const size_t bs = 1024;
    Bytes img(static_cast<size_t>(blocks_total) * bs, 0);
@@ -3305,6 +3402,17 @@ Bytes ext2_image(const std::vector<std::string>& folders, const std::vector<std:
          for (size_t k = 12; k < count; k++)
             put_at32(img, ind * bs + 4 * (k - 12), blocks[k]);
       }
+   }
+   for (const auto& [path, link] : links)
+   {
+      const auto [up, name] = split(path);
+      const uint32_t n = next_inode++;
+      entries[dir_inode.at(up)].emplace_back(name, n, 7);
+      const size_t ino = inode_at(n);
+      put_at16(img, ino + 0, 0xA1FF);
+      put_at32(img, ino + 4, static_cast<uint32_t>(link.size()));
+      std::memcpy(&img[ino + 40], link.data(), link.size());
+      put_at16(img, ino + 28, 1);
    }
    for (const auto& [d, list] : entries)
    {

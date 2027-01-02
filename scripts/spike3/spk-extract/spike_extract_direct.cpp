@@ -116,13 +116,13 @@ public:
    bool collect(std::vector<ZipStreamEntry>& entries, std::string& title)
    {
       std::set<std::pair<std::uintptr_t, std::uint32_t>> ancestors;
-      ancestors.insert({reinterpret_cast<std::uintptr_t>(_root.get()), 2});
-      walk(_root, 2, "/", ancestors, entries);
       if (_game) {
-         ancestors.clear();
          ancestors.insert({reinterpret_cast<std::uintptr_t>(_game.get()), 2});
          walk(_game, 2, "/games", ancestors, entries);
       }
+      ancestors.clear();
+      ancestors.insert({reinterpret_cast<std::uintptr_t>(_root.get()), 2});
+      walk(_root, 2, "/", ancestors, entries);
       title = fs::game_dir(*_game);
       // find the game executable for the digest
       VirtualNode game;
@@ -131,8 +131,9 @@ public:
          game.fs->stream(game.ino, [&](const std::uint8_t* p, std::size_t n) { sha.update(p, n); });
          _digest = sha.hex_finish();
       }
-      // sort and remove duplicates by name
-      std::sort(entries.begin(), entries.end(), [](const ZipStreamEntry& a, const ZipStreamEntry& b) {
+      // The game partition is mounted over rootfs /games. Keep it first so a stable
+      // duplicate merge preserves the mounted game's real entries over rootfs aliases.
+      std::stable_sort(entries.begin(), entries.end(), [](const ZipStreamEntry& a, const ZipStreamEntry& b) {
          return a.name < b.name;
       });
       entries.erase(std::unique(entries.begin(), entries.end(), [](const ZipStreamEntry& a, const ZipStreamEntry& b) {
@@ -163,7 +164,6 @@ private:
    {
       bool any = false;
       for (const auto& e : ext->readdir(ino)) {
-         if (prefix == "/" && ext == _root && e.name == "games") continue;
          const std::string path = join_guest(prefix, e.name);
          const auto [mode, size] = ext->stat(e.inode);
          const std::uint16_t type = mode & 0xf000;
@@ -176,7 +176,10 @@ private:
             any = true;
          } else if (type == 0xa000) {
             VirtualNode resolved;
-            if (!resolve(path, resolved)) continue;
+            const std::string target = ext->readlink(e.inode);
+            const std::string next = !target.empty() && target.front() == '/'
+               ? target : join_guest(dirname_guest(path), target);
+            if (!resolve(normalize_guest(next), resolved)) continue;
             const auto [rmode, rsize] = resolved.fs->stat(resolved.ino);
             if ((rmode & 0xf000) == 0x4000) {
                const auto key = std::make_pair(reinterpret_cast<std::uintptr_t>(resolved.fs.get()), resolved.ino);

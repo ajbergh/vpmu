@@ -535,7 +535,10 @@ DumpStats dump_fat(fs::Fat& fat, const std::filesystem::path& dest,
          std::filesystem::remove(partial, ec);
          throw;
       }
-      std::fclose(f);
+      if (std::fclose(f) != 0) {
+         std::filesystem::remove(partial, ec);
+         throw std::runtime_error("closing " + u8s(partial) + " failed");
+      }
       std::filesystem::rename(partial, target, ec);
       if (ec) {
          std::filesystem::remove(target, ec);

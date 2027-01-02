@@ -158,27 +158,44 @@ public:
       if (!out) throw std::runtime_error("cannot write " + u8s(target));
       const std::uint64_t total = member.uncompressed;
       std::uint64_t done = 0;
+      std::uint32_t actual_crc = crc32(0, nullptr, 0);
       const auto read_chunk = [&](std::uint64_t pos, std::size_t n) {
          return _reader.pread(pos, n);
       };
+      const auto write_output = [&](const std::uint8_t* data, std::size_t n) {
+         if (static_cast<std::uint64_t>(n) > total - done)
+            throw std::runtime_error("zip member expands past its declared size");
+         actual_crc = crc32(actual_crc, data, static_cast<uInt>(n));
+         if (std::all_of(data, data + n, [](std::uint8_t b) { return b == 0; })) {
+            out.seekp(static_cast<std::streamoff>(n), std::ios::cur);
+         } else {
+            out.write(reinterpret_cast<const char*>(data), static_cast<std::streamsize>(n));
+         }
+         if (!out)
+            throw std::runtime_error("cannot write " + u8s(target));
+         done += n;
+         if (progress) progress(done, total);
+      };
       if (member.method == 0) {
+         if (member.compressed != member.uncompressed)
+            throw std::runtime_error("stored zip member size is damaged");
          std::uint64_t at = 0;
          while (at < member.compressed) {
             const std::size_t n = static_cast<std::size_t>(std::min<std::uint64_t>(16u << 20, member.compressed - at));
             const auto chunk = read_chunk(data_at + at, n);
             if (chunk.size() != n) throw std::runtime_error("zip member is truncated");
-            if (std::all_of(chunk.begin(), chunk.end(), [](std::uint8_t b) { return b == 0; }))
-               out.seekp(static_cast<std::streamoff>(chunk.size()), std::ios::cur);
-            else
-               out.write(reinterpret_cast<const char*>(chunk.data()), static_cast<std::streamsize>(chunk.size()));
+            write_output(chunk.data(), chunk.size());
             at += n;
-            done += n;
-            if (progress) progress(done, total);
          }
       } else if (member.method == 8) {
          z_stream zs{};
          if (inflateInit2(&zs, -15) != Z_OK)
             throw std::runtime_error("zlib inflate initialization failed");
+         struct InflateGuard
+         {
+            z_stream* stream;
+            ~InflateGuard() { inflateEnd(stream); }
+         } inflate_guard{&zs};
          std::vector<std::uint8_t> in(1 << 20), outbuf(1 << 20);
          std::uint64_t compressed_at = 0;
          int status = Z_OK;
@@ -188,7 +205,6 @@ public:
                   std::min<std::uint64_t>(in.size(), member.compressed - compressed_at));
                const auto chunk = read_chunk(data_at + compressed_at, n);
                if (chunk.size() != n) {
-                  inflateEnd(&zs);
                   throw std::runtime_error("zip member is truncated");
                }
                in = chunk;
@@ -197,45 +213,36 @@ public:
                compressed_at += n;
             }
             zs.next_out = outbuf.data();
-            zs.avail_out = static_cast<uInt>(outbuf.size());
+            const auto output_limit = std::min<std::uint64_t>(
+               outbuf.size(), total - done + static_cast<std::uint64_t>(done == total));
+            zs.avail_out = static_cast<uInt>(output_limit);
             status = inflate(&zs, Z_NO_FLUSH);
-            if (status != Z_OK && status != Z_STREAM_END) {
-               inflateEnd(&zs);
+            if (status != Z_OK && status != Z_STREAM_END)
                throw std::runtime_error("zip deflate stream is damaged");
-            }
-            const std::size_t got = outbuf.size() - zs.avail_out;
-            if (got) {
-               if (std::all_of(outbuf.begin(), outbuf.begin() + static_cast<std::ptrdiff_t>(got),
-                               [](std::uint8_t b) { return b == 0; }))
-                  out.seekp(static_cast<std::streamoff>(got), std::ios::cur);
-               else
-                  out.write(reinterpret_cast<const char*>(outbuf.data()), static_cast<std::streamsize>(got));
-               done += got;
-               if (progress) progress(done, total);
-            }
+            const std::size_t got = static_cast<std::size_t>(output_limit) - zs.avail_out;
+            if (got) write_output(outbuf.data(), got);
             if (status == Z_OK && zs.avail_in == 0 && compressed_at >= member.compressed &&
-                zs.avail_out != 0) {
-               inflateEnd(&zs);
+                zs.avail_out != 0)
                throw std::runtime_error("zip deflate stream ended early");
-            }
          }
-         inflateEnd(&zs);
+         if (compressed_at != member.compressed || zs.avail_in != 0)
+            throw std::runtime_error("zip deflate member has trailing data");
       } else {
          throw std::runtime_error("zip compression method is not supported");
       }
-      if (done < total) {
-         const std::uint64_t remain = total - done;
-         out.seekp(static_cast<std::streamoff>(remain), std::ios::cur);
-      }
+      if (done != total)
+         throw std::runtime_error("zip member size mismatch");
+      if (actual_crc != member.crc)
+         throw std::runtime_error("zip member CRC mismatch");
       out.close();
+      if (!out)
+         throw std::runtime_error("closing " + u8s(target) + " failed");
       {
          // Sparse holes are logically zero; set the final length.
          std::error_code ec;
          std::filesystem::resize_file(target, total, ec);
          if (ec) throw std::runtime_error("cannot set extracted image size");
       }
-      if (total != done && done + 0 == 0 && total != done)
-         throw std::runtime_error("zip member size mismatch");
    }
 
 private:
@@ -730,7 +737,8 @@ void Ext::read_to(std::uint32_t ino, std::FILE* out)
       std::vector<std::uint8_t> z(static_cast<std::size_t>(std::min<std::uint64_t>(n, 1 << 20)), 0);
       while (n) {
          const std::size_t take = static_cast<std::size_t>(std::min<std::uint64_t>(n, z.size()));
-         std::fwrite(z.data(), 1, take, out);
+         if (std::fwrite(z.data(), 1, take, out) != take)
+            throw std::runtime_error("cannot write extracted file");
          n -= take;
       }
    };
@@ -746,7 +754,8 @@ void Ext::read_to(std::uint32_t ino, std::FILE* out)
       }
       stream_extent(e.physical_block, e.blocks, size - pos,
                     [&](std::uint64_t, const std::uint8_t* p, std::size_t n) {
-                       std::fwrite(p, 1, n, out);
+                       if (std::fwrite(p, 1, n, out) != n)
+                          throw std::runtime_error("cannot write extracted file");
                        written += n;
                     });
    }
@@ -801,7 +810,8 @@ void Ext::read_to(std::uint32_t ino, const std::filesystem::path& path)
       std::fclose(f);
       throw;
    }
-   std::fclose(f);
+   if (std::fclose(f) != 0)
+      throw std::runtime_error("closing " + u8s(path) + " failed");
 }
 
 std::string Ext::md5(std::uint32_t ino)
@@ -1033,7 +1043,8 @@ void Fat::read_to(std::uint32_t cluster, std::uint64_t size, std::FILE* out)
    for (auto c : chain(cluster)) {
       const auto d = read_cluster(c);
       const std::size_t take = static_cast<std::size_t>(std::min<std::uint64_t>(d.size(), size - got));
-      if (take) std::fwrite(d.data(), 1, take, out);
+      if (take && std::fwrite(d.data(), 1, take, out) != take)
+         throw std::runtime_error("cannot write extracted file");
       got += take;
       if (got >= size) break;
    }

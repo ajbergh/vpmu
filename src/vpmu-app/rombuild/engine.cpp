@@ -2389,7 +2389,14 @@ std::string Builder::open_spike3(const fs::path& input, const std::string& card,
             throw BuildError("Replace the linked SPIKE 3 folder " + u8(old_folder) + " with a self-contained zip set: remove it first.");
          fs::create_directories(dir, ec);
          const auto target = dir / path_u8(id + ".zip");
+         if (keep_existing && fs::exists(target, ec))
+            throw SetSkipped(id + ".zip is in " +
+               (dir == out_dir ? std::string("the output folder") : u8(dir)) + " already.");
+         ec.clear();
          fs::remove(target, ec);
+         if (ec)
+            throw BuildError("Cannot replace the SPIKE 3 ROM set at " + u8(target) + ": " + ec.message());
+         ec.clear();
          fs::rename(scratch_dir / "card.zip", target, ec);
          if (ec) {
             ec.clear();
